@@ -22,8 +22,8 @@ def _shared_input_types(*, with_clip: bool) -> dict[str, Any]:
             "widgetType": "TAG_SELECTOR_WIDGET",
             "tooltip": (
                 "Interactive tag selector. Type tags separated by commas, click pills "
-                "to disable/enable (~tag), double-click to edit, drag to reorder, or "
-                "click ✎ for raw text."
+                "to disable/enable (~tag), double-click to edit, drag to reorder, "
+                "organize with tabs, customize colors, or click ✎ for raw text."
             ),
         },
     )
@@ -68,6 +68,14 @@ def _shared_input_types(*, with_clip: bool) -> dict[str, Any]:
                     "tooltip": "Deduplicate tags (case- and underscore-insensitive), preserving order.",
                 },
             ),
+            "tab_output_mode": (
+                ["all_tabs", "active_tab"],
+                {
+                    "default": "all_tabs",
+                    "advanced": True,
+                    "tooltip": "Combine active tags from all tabs ('all_tabs') or output only the selected tab ('active_tab').",
+                },
+            ),
         },
     }
 
@@ -103,6 +111,7 @@ class TagSelectorNode:
         separator: str = ", ",
         preserve_groups: bool = False,
         deduplicate: bool = True,
+        tab_output_mode: str = "all_tabs",
     ) -> tuple[str, str, str]:
         return process_tag_selector(
             tags,
@@ -111,6 +120,7 @@ class TagSelectorNode:
             separator=separator,
             preserve_groups=preserve_groups,
             deduplicate=deduplicate,
+            tab_output_mode=tab_output_mode,
         )
 
 
@@ -146,6 +156,7 @@ class TagSelectorCLIPTextEncode:
         separator: str = ", ",
         preserve_groups: bool = False,
         deduplicate: bool = True,
+        tab_output_mode: str = "all_tabs",
     ) -> tuple[Any, str, str]:
         if clip is None:
             raise RuntimeError(
@@ -161,6 +172,7 @@ class TagSelectorCLIPTextEncode:
             separator=separator,
             preserve_groups=preserve_groups,
             deduplicate=deduplicate,
+            tab_output_mode=tab_output_mode,
         )
         tokens = clip.tokenize(active_tags)
         return (clip.encode_from_tokens_scheduled(tokens), active_tags, inactive_tags)

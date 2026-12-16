@@ -1,16 +1,112 @@
 import { app } from "../../scripts/app.js";
 import {
+  DEFAULT_TAB_NAME,
+  expandTagItems,
+  findLastTopLevelDelimiter,
+  formatGroupToken,
+  formatTabbedTags,
   formatTagStates,
   hasBlankLineGroups,
   normalizeTagKey,
+  parseTabbedTags,
   parseTagStates,
+  sanitizeGroupName,
+  sanitizeTabName,
   stripTagToken,
 } from "./tag_parser.js";
+import {
+  COLOR_FIELDS,
+  RANDOM_TAB_COLOR_SETTING_ID,
+  THEME_PRESETS,
+  applyGlobalColor,
+  applyNodeColors,
+  applyTabColors,
+  createColorSettingRenderer,
+  normalizeHexColor,
+  pickRandomTabColor,
+  resolveEffectiveColors,
+  sanitizeNodeColors,
+  sanitizeTabColorsList,
+} from "./tag_theme.js";
 
 const STYLESHEET_ID = "comfyui-tag-selector-styles";
 const CSS_URL = new URL("./tag_selector.css", import.meta.url).href;
 const MIN_WIDGET_HEIGHT = 160;
 const DRAG_THRESHOLD_PX = 5;
+let tabUidCounter = 0;
+
+function nextTabId() {
+  tabUidCounter += 1;
+  return `ts-tab-${tabUidCounter}`;
+}
+
+function getSettingValue(id) {
+  if (typeof app?.extensionManager?.setting?.get === "function") {
+    try {
+      return app.extensionManager.setting.get(id);
+    } catch {
+      // Fallback below
+    }
+  }
+  return app?.ui?.settings?.getSettingValue?.(id);
+}
+
+function setSettingValue(id, value) {
+  if (typeof app?.extensionManager?.setting?.set === "function") {
+    try {
+      const result = app.extensionManager.setting.set(id, value);
+      if (result && typeof result.catch === "function") {
+        result.catch(() => {});
+      }
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
+  app?.ui?.settings?.setSettingValue?.(id, value);
+}
+
+function getGlobalColors() {
+  const out = {};
+  for (const field of COLOR_FIELDS) {
+    const val = normalizeHexColor(getSettingValue(field.settingId));
+    out[field.key] = val ?? field.defaultValue;
+  }
+  return out;
+}
+
+function setGlobalColors(colors) {
+  for (const field of COLOR_FIELDS) {
+    const val = normalizeHexColor(colors?.[field.key]) ?? field.defaultValue;
+    applyGlobalColor(field.key, val);
+    setSettingValue(field.settingId, val);
+  }
+}
+
+function getRandomTabColorEnabled() {
+  return Boolean(getSettingValue(RANDOM_TAB_COLOR_SETTING_ID));
+}
+
+function setRandomTabColorEnabled(enabled) {
+  setSettingValue(RANDOM_TAB_COLOR_SETTING_ID, Boolean(enabled));
+}
+
+function createPaletteIcon() {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "13");
+  svg.setAttribute("height", "13");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "currentColor");
+  const path = document.createElementNS(svgNS, "path");
+  path.setAttribute(
+    "d",
+    "M8 1.5a6.5 6.5 0 0 0-6.5 6.5c0 2.9 2.2 4.5 4.2 4.5.9 0 1.4-.5 1.4-1.2 0-.4-.2-.8-.2-1.1 0-.6.5-1 1.1-1h1.5a3 3 0 0 0 3-3C12.5 3.3 10.6 1.5 8 1.5ZM4.5 7.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2Zm2-2.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2Zm3 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2Zm1.8 2.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z",
+  );
+  svg.appendChild(path);
+  return svg;
+}
 
 function ensureStylesheet() {
   if (typeof document === "undefined") {
@@ -31,27 +127,58 @@ const STRINGS = {
   placeholderMore: "+ tag…",
   rawPlaceholder: "Separate tags with commas; prefix '~' for disabled tags",
   toggleRawTitle: "Toggle between inline pills and raw text mode (✎)",
+  customizeColorsTitle: "Customize font and tag switch colors",
+  addTabLabel: "+",
+  addTabTitle: "Add tag tab",
+  removeTabTitle: (name) => `Delete tab '${name}'`,
+  tabTooltip: (name) => `${name}\nClick: switch • Double-click or F2: rename • Drag or Alt+Arrows: reorder`,
   removeTagTitle: (tag) => `Remove '${tag}'`,
   activePillTitle: (tag) =>
     `Active tag: ${tag}\nClick: disable (~) • Double-click: edit • Drag or Alt+Arrows: reorder`,
   inactivePillTitle: (tag) =>
     `Disabled tag (~${tag}): excluded from active_tags\nClick: enable • Double-click: edit • Drag or Alt+Arrows: reorder`,
-  counts: (active, total) => `${active}/${total} active`,
+  groupPillTitle: (label, activeSub, totalSub, active) =>
+    `Tag group (${active ? "on" : "off"}): ${label} (${activeSub}/${totalSub})\nClick: toggle group • Click ⋯ or double-click: edit sub-tags • Drag or Alt+Arrows: reorder`,
+  groupMoreTitle: "Edit tags inside group (⋯)",
+  countsSingle: (active, total) => `${active}/${total} active`,
+  countsAllTabs: (curActive, curTotal, allActive, allTotal) => `${curActive}/${curTotal} · ${allActive}/${allTotal} all`,
+  countsActiveTabOnly: (curActive, curTotal) => `${curActive}/${curTotal} (tab only)`,
   btnEnableAll: "All",
-  btnEnableAllTitle: "Enable all tags",
+  btnEnableAllTitle: "Enable all tags in current tab",
   btnDisableAll: "None",
-  btnDisableAllTitle: "Disable all tags (~)",
+  btnDisableAllTitle: "Disable all tags (~) in current tab",
   btnCopyActive: "Copy",
   btnCopyActiveTitle: "Copy active tags",
   btnClearAll: "Clear",
-  btnClearAllTitle: "Clear all tags",
+  btnClearAllTitle: "Clear tags in current tab",
   menuEnableAll: "Enable all tags",
   menuDisableAll: "Disable all tags",
   menuRemoveInactive: "Remove disabled tags",
   menuCopyActive: "Copy active tags",
-  menuClearAll: "Clear all",
+  menuClearAll: "Clear current tab",
+  menuNewTab: "New tab",
+  menuNewGroup: "New tag group",
+  menuConvertToGroup: "Convert to tag group",
+  groupMenuEdit: "Edit tags in group…",
+  groupMenuEnableAll: "Enable all in group",
+  groupMenuDisableAll: "Disable all in group",
+  groupMenuUngroup: "Ungroup to tags",
+  groupMenuRemove: "Remove group",
+  menuOutputAllTabs: "Output: All tabs (combined)",
+  menuOutputActiveTab: "Output: Active tab only",
+  menuCustomizeColors: "Customize colors…",
   menuRawMode: "Raw text mode",
+  tabMenuRename: "Rename tab",
+  tabMenuDuplicate: "Duplicate tab",
+  tabMenuColors: "Tab colors…",
+  tabMenuRandomizeColor: "Randomize tab color",
+  tabMenuEnableAll: "Enable all in tab",
+  tabMenuDisableAll: "Disable all in tab",
+  tabMenuMoveLeft: "Move left",
+  tabMenuMoveRight: "Move right",
+  tabMenuDelete: "Delete tab",
   announcedMove: (tag, pos, total) => `Moved ${tag} to position ${pos} of ${total}`,
+  announcedTabMove: (name, pos, total) => `Moved tab ${name} to position ${pos} of ${total}`,
   announcedCancel: "Reorder cancelled",
 };
 
@@ -240,11 +367,68 @@ function createTagSelectorWidget(node, inputName, inputData) {
   root.dataset.captureWheel = "true";
   root.style.setProperty("--comfy-widget-min-height", `${MIN_WIDGET_HEIGHT}px`);
 
+  const headerBar = document.createElement("div");
+  headerBar.className = "ts-header-bar";
+
+  const tablistWrap = document.createElement("div");
+  tablistWrap.className = "ts-tablist-wrap";
+
+  const tablist = document.createElement("div");
+  tablist.className = "ts-tablist";
+  tablist.setAttribute("role", "tablist");
+  tablist.setAttribute("aria-label", "Tag tabs");
+
+  const btnAddTab = document.createElement("button");
+  btnAddTab.type = "button";
+  btnAddTab.className = "ts-tab-add";
+  btnAddTab.textContent = strings.addTabLabel;
+  btnAddTab.title = strings.addTabTitle;
+  btnAddTab.setAttribute("aria-label", strings.addTabTitle);
+  btnAddTab.addEventListener("pointerdown", (e) => e.stopPropagation());
+  btnAddTab.addEventListener("keydown", (e) => e.stopPropagation());
+  btnAddTab.addEventListener("keyup", (e) => e.stopPropagation());
+
+  tablistWrap.appendChild(tablist);
+  tablistWrap.appendChild(btnAddTab);
+
+  const headerActions = document.createElement("div");
+  headerActions.className = "ts-header-actions";
+
+  const btnColors = document.createElement("button");
+  btnColors.type = "button";
+  btnColors.className = "ts-color-btn";
+  btnColors.title = strings.customizeColorsTitle;
+  btnColors.setAttribute("aria-label", strings.customizeColorsTitle);
+  btnColors.setAttribute("aria-haspopup", "dialog");
+  btnColors.setAttribute("aria-expanded", "false");
+  btnColors.appendChild(createPaletteIcon());
+  btnColors.addEventListener("pointerdown", (e) => e.stopPropagation());
+  btnColors.addEventListener("keydown", (e) => e.stopPropagation());
+  btnColors.addEventListener("keyup", (e) => e.stopPropagation());
+
+  const modeToggle = document.createElement("button");
+  modeToggle.type = "button";
+  modeToggle.className = "ts-mode-toggle";
+  modeToggle.textContent = "✎";
+  modeToggle.title = strings.toggleRawTitle;
+  modeToggle.setAttribute("aria-label", strings.toggleRawTitle);
+  modeToggle.setAttribute("aria-pressed", "false");
+  modeToggle.addEventListener("pointerdown", (e) => e.stopPropagation());
+  modeToggle.addEventListener("keydown", (e) => e.stopPropagation());
+  modeToggle.addEventListener("keyup", (e) => e.stopPropagation());
+
+  headerActions.appendChild(btnColors);
+  headerActions.appendChild(modeToggle);
+
+  headerBar.appendChild(tablistWrap);
+  headerBar.appendChild(headerActions);
+
   const mainRow = document.createElement("div");
   mainRow.className = "ts-main-row";
 
   const scrollArea = document.createElement("div");
   scrollArea.className = "ts-scroll-area";
+  scrollArea.setAttribute("role", "tabpanel");
 
   const chipsContainer = document.createElement("div");
   chipsContainer.className = "ts-chips-container";
@@ -269,17 +453,8 @@ function createTagSelectorWidget(node, inputName, inputData) {
   rawEdit.spellcheck = false;
   rawEdit.placeholder = strings.rawPlaceholder;
 
-  const modeToggle = document.createElement("button");
-  modeToggle.type = "button";
-  modeToggle.className = "ts-mode-toggle";
-  modeToggle.textContent = "✎";
-  modeToggle.title = strings.toggleRawTitle;
-  modeToggle.setAttribute("aria-label", strings.toggleRawTitle);
-  modeToggle.setAttribute("aria-pressed", "false");
-
   mainRow.appendChild(scrollArea);
   mainRow.appendChild(rawEdit);
-  mainRow.appendChild(modeToggle);
 
   const footer = document.createElement("div");
   footer.className = "ts-footer";
@@ -311,18 +486,98 @@ function createTagSelectorWidget(node, inputName, inputData) {
   liveRegion.className = "ts-sr-only";
   liveRegion.setAttribute("aria-live", "polite");
 
+  root.appendChild(headerBar);
   root.appendChild(mainRow);
   root.appendChild(footer);
   root.appendChild(liveRegion);
 
   let rawMode = false;
+  let tabs = [{ id: nextTabId(), name: DEFAULT_TAB_NAME, items: [], colors: null }];
+  let selectedTabIndex = 0;
+  let tabElements = [];
   let pills = []; // Array<{ el, labelEl, editEl, removeBtn, tag, active, group, editing }>
   let syncing = false;
   let lastSerialized = "";
   let activeMenu = null;
   let activeDrag = null;
+  let activeTabDrag = null;
   let liveTimer = null;
   let copyFeedbackTimer = null;
+  let tabOverflowObserver = null;
+  let colorPopoverCleanup = null;
+  let groupPopoverCleanup = null;
+
+  const closeGroupPopover = ({ restoreFocus = false } = {}) => {
+    if (groupPopoverCleanup) {
+      groupPopoverCleanup({ restoreFocus });
+    }
+  };
+
+  const applyActiveTabTheme = () => {
+    applyTabColors(root, tabs[selectedTabIndex]?.colors ?? null);
+  };
+
+  const hydrateTabColorsFromProperties = () => {
+    const list = sanitizeTabColorsList(node?.properties?.ts_tab_colors);
+    tabs.forEach((tab, idx) => {
+      tab.colors = list[idx] ?? null;
+    });
+  };
+
+  const syncTabColorsToProperties = () => {
+    const list = tabs.map((tab) => {
+      const clean = sanitizeNodeColors(tab.colors);
+      return Object.keys(clean).length > 0 ? clean : null;
+    });
+    const hasAny = list.some((entry) => entry !== null);
+    if (!node) {
+      return;
+    }
+    if (!node.properties || typeof node.properties !== "object") {
+      if (!hasAny) {
+        return;
+      }
+      node.properties = {};
+    }
+    if (hasAny) {
+      node.properties.ts_tab_colors = list;
+    } else {
+      delete node.properties.ts_tab_colors;
+    }
+  };
+
+  const getTabOutputMode = () => {
+    const w = node?.widgets?.find((item) => item?.name === "tab_output_mode");
+    return w?.value === "active_tab" ? "active_tab" : "all_tabs";
+  };
+
+  const setTabOutputMode = (mode) => {
+    const w = node?.widgets?.find((item) => item?.name === "tab_output_mode");
+    if (!w) {
+      return;
+    }
+    const next = mode === "active_tab" ? "active_tab" : "all_tabs";
+    if (w.value !== next) {
+      w.value = next;
+      w.callback?.(next);
+      node?.setDirtyCanvas?.(true, false);
+    }
+    updateFooterAndInput();
+  };
+
+  const hookOutputModeWidget = () => {
+    const w = node?.widgets?.find((item) => item?.name === "tab_output_mode");
+    if (!w || w._tsHooked) {
+      return;
+    }
+    w._tsHooked = true;
+    const origCb = typeof w.callback === "function" ? w.callback.bind(w) : null;
+    w.callback = (val, ...rest) => {
+      const res = origCb ? origCb(val, ...rest) : undefined;
+      updateFooterAndInput();
+      return res;
+    };
+  };
 
   const isPreserveGroupsEnabled = () => {
     const w = node?.widgets?.find((item) => item?.name === "preserve_groups");
@@ -351,12 +606,39 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
   };
 
-  const combinedItems = () => {
-    const items = pills.map((p) => ({
+  const pillToItem = (p) => {
+    if (p.isGroup) {
+      const cleanSubs = (p.subTags || [])
+        .filter((sub) => String(sub?.tag ?? "").trim())
+        .map((sub) => ({ tag: String(sub.tag).trim(), active: sub.active !== false }));
+      if (cleanSubs.length === 0) {
+        return null;
+      }
+      const canonical = formatGroupToken(p.groupName, cleanSubs, { active: true });
+      return {
+        tag: canonical,
+        active: p.active,
+        group: p.group,
+        isGroup: true,
+        name: sanitizeGroupName(p.groupName),
+        tags: cleanSubs,
+      };
+    }
+    return {
       tag: p.tag,
       active: p.active,
       group: p.group,
-    }));
+    };
+  };
+
+  const combinedItems = () => {
+    const items = [];
+    for (const p of pills) {
+      const item = pillToItem(p);
+      if (item) {
+        items.push(item);
+      }
+    }
     const dedupe = getDeduplicateEnabled();
     const seen = new Set(items.map((it) => normalizeTagKey(it.tag)));
     const pending = quickInput.value;
@@ -368,19 +650,44 @@ function createTagSelectorWidget(node, inputName, inputData) {
           continue;
         }
         seen.add(key);
-        items.push({ tag: parsed.tag, active: parsed.active, group: targetGroup });
+        items.push({ ...parsed, group: targetGroup });
       }
     }
     return items;
   };
 
-  const formatCurrentRaw = () => {
+  const getLiveActiveTabItems = () => {
     if (rawMode) {
-      return rawEdit.value.trim();
+      return parseTagStates(rawEdit.value, {
+        preserveGroups: isPreserveGroupsEnabled() || hasBlankLineGroups(rawEdit.value),
+        deduplicate: getDeduplicateEnabled(),
+      });
     }
-    const items = combinedItems();
-    const preserveGroups = isPreserveGroupsEnabled() || pills.some((p) => p.group > 0);
-    return formatTagStates(items, {
+    return combinedItems();
+  };
+
+  const syncActiveTabFromUI = () => {
+    if (!tabs[selectedTabIndex]) {
+      return;
+    }
+    tabs[selectedTabIndex].items = getLiveActiveTabItems();
+  };
+
+  const getTabSnapshotList = () => {
+    const liveItems = getLiveActiveTabItems();
+    return tabs.map((tab, idx) => ({
+      name: tab.name,
+      items: idx === selectedTabIndex ? liveItems : tab.items,
+    }));
+  };
+
+  const formatCurrentRaw = () => {
+    const snapshot = getTabSnapshotList();
+    const preserveGroups =
+      isPreserveGroupsEnabled() ||
+      snapshot.some((t) => t.items.some((it) => (Number(it.group) || 0) > 0));
+    return formatTabbedTags(snapshot, {
+      activeIndex: selectedTabIndex,
       includeInactive: true,
       separator: ", ",
       preserveGroups,
@@ -388,42 +695,85 @@ function createTagSelectorWidget(node, inputName, inputData) {
   };
 
   const getStateFlags = () => {
-    if (rawMode) {
-      const rawItems = parseTagStates(rawEdit.value, {
-        preserveGroups: isPreserveGroupsEnabled(),
-        deduplicate: getDeduplicateEnabled(),
-      });
-      const hasActive = rawItems.some((it) => it.active);
-      const hasInactive = rawItems.some((it) => !it.active);
-      const hasAny = Boolean(rawEdit.value.trim());
-      return {
-        totalCount: rawItems.length,
-        activeCount: rawItems.filter((it) => it.active).length,
-        hasActive,
-        hasInactive,
-        hasAny,
-      };
+    const liveItems = getLiveActiveTabItems();
+    const expandedLive = expandTagItems(liveItems);
+    const curTotal = expandedLive.length;
+    const curActive = expandedLive.filter((it) => it.active !== false).length;
+    const hasActive = curActive > 0;
+    const hasInactive = expandedLive.some((it) => it.active === false) || liveItems.some((it) => it.active === false);
+    const hasAny = rawMode
+      ? Boolean(rawEdit.value.trim())
+      : pills.length > 0 || Boolean(quickInput.value.trim()) || Boolean(rawEdit.value.trim());
+
+    const snapshot = getTabSnapshotList();
+    const dedupe = getDeduplicateEnabled();
+    const seenAll = new Set();
+    let allTotal = 0;
+    let allActive = 0;
+    for (const tab of snapshot) {
+      for (const item of expandTagItems(tab.items)) {
+        const key = normalizeTagKey(item.tag);
+        if (dedupe && seenAll.has(key)) {
+          continue;
+        }
+        seenAll.add(key);
+        allTotal += 1;
+        if (item.active !== false) {
+          allActive += 1;
+        }
+      }
     }
-    const activeCount = pills.filter((p) => p.active).length;
-    const hasInactive = pills.some((p) => !p.active);
-    const hasAny = pills.length > 0 || Boolean(quickInput.value.trim()) || Boolean(rawEdit.value.trim());
+
     return {
-      totalCount: pills.length,
-      activeCount,
-      hasActive: activeCount > 0,
+      totalCount: curTotal,
+      activeCount: curActive,
+      allTotal,
+      allActive,
+      hasActive,
       hasInactive,
       hasAny,
+      hasAnyAcrossTabs: allTotal > 0,
     };
   };
 
+  const updateTabCountBadges = () => {
+    const snapshot = getTabSnapshotList();
+    tabElements.forEach((tabEl, idx) => {
+      const countEl = tabEl.querySelector(".ts-tab-count");
+      const expanded = expandTagItems(snapshot[idx]?.items ?? []);
+      if (countEl) {
+        const active = expanded.filter((it) => it.active !== false).length;
+        countEl.textContent = expanded.length > 0 ? `${active}/${expanded.length}` : "0";
+      }
+    });
+  };
+
   const updateFooterAndInput = () => {
-    const { totalCount, activeCount, hasActive, hasInactive, hasAny } = getStateFlags();
-    countsLabel.textContent = strings.counts(activeCount, totalCount);
+    const {
+      totalCount,
+      activeCount,
+      allTotal,
+      allActive,
+      hasActive,
+      hasInactive,
+      hasAny,
+      hasAnyAcrossTabs,
+    } = getStateFlags();
+    const mode = getTabOutputMode();
+    if (tabs.length <= 1) {
+      countsLabel.textContent = strings.countsSingle(activeCount, totalCount);
+    } else if (mode === "active_tab") {
+      countsLabel.textContent = strings.countsActiveTabOnly(activeCount, totalCount);
+    } else {
+      countsLabel.textContent = strings.countsAllTabs(activeCount, totalCount, allActive, allTotal);
+    }
 
     btnEnableAll.disabled = rawMode || !hasInactive;
     btnDisableAll.disabled = rawMode || !hasActive;
-    btnCopyActive.disabled = !hasActive;
+    btnCopyActive.disabled = mode === "active_tab" ? !hasActive : allActive === 0;
     btnClearAll.disabled = !hasAny;
+
+    updateTabCountBadges();
 
     quickInput.placeholder = pills.length === 0 ? strings.placeholderEmpty : strings.placeholderMore;
     const textForMeasure = quickInput.value || quickInput.placeholder;
@@ -432,12 +782,24 @@ function createTagSelectorWidget(node, inputName, inputData) {
     const minW = quickInput.value ? 58 : pills.length === 0 ? Math.min(availW, Math.max(100, measured)) : 56;
     const width = Math.max(minW, Math.min(availW, measured));
     quickInput.style.width = `${width}px`;
+    return { hasAnyAcrossTabs };
+  };
+
+  const formatTabRawEditorText = (items, { preserveGroups = false } = {}) => {
+    const text = formatTagStates(items, {
+      includeInactive: true,
+      separator: ", ",
+      preserveGroups,
+    });
+    return text ? `${text}, ` : "";
   };
 
   const notifyValueChange = () => {
     const next = formatCurrentRaw();
     if (!rawMode && !syncing) {
-      rawEdit.value = next;
+      rawEdit.value = formatTabRawEditorText(getLiveActiveTabItems(), {
+        preserveGroups: isPreserveGroupsEnabled() || pills.some((p) => p.group > 0),
+      });
     }
     updateFooterAndInput();
     if (next !== lastSerialized) {
@@ -449,7 +811,32 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
   };
 
+  const getGroupDisplayLabel = (pill) => {
+    if (pill.groupName) {
+      return pill.groupName;
+    }
+    const names = (pill.subTags || []).map((s) => s.tag).filter(Boolean);
+    return names.length > 0 ? names.join(", ") : "empty group";
+  };
+
   const applyPillVisualState = (pill) => {
+    if (pill.isGroup) {
+      const subs = pill.subTags || [];
+      const activeSub = subs.filter((s) => s.active !== false).length;
+      const totalSub = subs.length;
+      const displayLabel = getGroupDisplayLabel(pill);
+      pill.tag = formatGroupToken(pill.groupName, subs, { active: true }) || "";
+      pill.labelEl.textContent = displayLabel;
+      if (pill.countEl) {
+        pill.countEl.textContent = `${activeSub}/${totalSub}`;
+      }
+      pill.el.setAttribute("data-active", pill.active ? "true" : "false");
+      pill.el.setAttribute("aria-pressed", pill.active ? "true" : "false");
+      pill.el.title = strings.groupPillTitle(displayLabel, activeSub, totalSub, pill.active);
+      pill.removeBtn.title = strings.removeTagTitle(displayLabel);
+      pill.removeBtn.setAttribute("aria-label", strings.removeTagTitle(displayLabel));
+      return;
+    }
     pill.el.setAttribute("data-active", pill.active ? "true" : "false");
     pill.el.setAttribute("aria-pressed", pill.active ? "true" : "false");
     pill.el.title = pill.active ? strings.activePillTitle(pill.tag) : strings.inactivePillTitle(pill.tag);
@@ -458,6 +845,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
   };
 
   const removePill = (pill, { focusNext = false } = {}) => {
+    if (pill.isGroup && groupPopoverCleanup?.targetPill === pill) {
+      closeGroupPopover({ restoreFocus: false });
+    }
     const idx = pills.indexOf(pill);
     if (idx === -1) {
       return;
@@ -681,15 +1071,29 @@ function createTagSelectorWidget(node, inputName, inputData) {
     dropIndicator.style.display = "block";
   };
 
-  const createPill = (tag, active, group = 0) => {
+  const createPill = (tagOrItem, active = true, group = 0, { insertBeforeNode = quickInput } = {}) => {
+    const isItemObj = tagOrItem && typeof tagOrItem === "object";
+    const isGroup = Boolean(isItemObj && tagOrItem.isGroup);
+    const initialTag = isItemObj ? String(tagOrItem.tag ?? "") : String(tagOrItem ?? "");
+    const initialActive = isItemObj ? tagOrItem.active !== false : Boolean(active);
+    const initialGroup = isItemObj ? Number(tagOrItem.group ?? 0) || 0 : Number(group) || 0;
+    const initialGroupName = isGroup ? sanitizeGroupName(tagOrItem.name ?? "") : "";
+    const initialSubTags = isGroup
+      ? (tagOrItem.tags || [])
+          .filter((s) => String(s?.tag ?? "").trim())
+          .map((s) => ({ tag: String(s.tag).trim(), active: s.active !== false }))
+      : [];
+
     const el = document.createElement("div");
-    el.className = "ts-pill";
+    el.className = isGroup ? "ts-pill ts-pill--group" : "ts-pill";
     el.setAttribute("role", "listitem");
     el.tabIndex = 0;
 
     const labelEl = document.createElement("span");
     labelEl.className = "ts-pill-label";
-    labelEl.textContent = tag;
+    if (!isGroup) {
+      labelEl.textContent = initialTag;
+    }
 
     const editEl = document.createElement("input");
     editEl.type = "text";
@@ -698,6 +1102,23 @@ function createTagSelectorWidget(node, inputName, inputData) {
     editEl.spellcheck = false;
     editEl.autocomplete = "off";
 
+    let countEl = null;
+    let moreBtn = null;
+    if (isGroup) {
+      countEl = document.createElement("span");
+      countEl.className = "ts-pill-group-count";
+
+      moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "ts-pill-group-more";
+      moreBtn.textContent = "⋯";
+      moreBtn.title = strings.groupMoreTitle;
+      moreBtn.setAttribute("aria-label", strings.groupMoreTitle);
+      moreBtn.setAttribute("aria-haspopup", "dialog");
+      moreBtn.setAttribute("aria-expanded", "false");
+      moreBtn.tabIndex = -1;
+    }
+
     const removeBtn = document.createElement("button");
     removeBtn.type = "button";
     removeBtn.className = "ts-pill-remove";
@@ -705,24 +1126,48 @@ function createTagSelectorWidget(node, inputName, inputData) {
     removeBtn.tabIndex = -1;
 
     el.appendChild(labelEl);
-    el.appendChild(editEl);
+    if (!isGroup) {
+      el.appendChild(editEl);
+    } else {
+      el.appendChild(countEl);
+      el.appendChild(moreBtn);
+    }
     el.appendChild(removeBtn);
 
     const pill = {
       el,
       labelEl,
       editEl,
+      countEl,
+      moreBtn,
       removeBtn,
-      tag,
-      active: Boolean(active),
-      group: Number(group) || 0,
+      isGroup,
+      groupName: initialGroupName,
+      subTags: initialSubTags,
+      tag: initialTag,
+      active: initialActive,
+      group: initialGroup,
       editing: false,
       lastPressTs: 0,
-      preClickActive: Boolean(active),
+      preClickActive: initialActive,
       ignoreNextClick: false,
     };
 
     applyPillVisualState(pill);
+
+    if (moreBtn) {
+      moreBtn.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+      });
+      moreBtn.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+      });
+      moreBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openGroupPopover(pill);
+      });
+    }
 
     removeBtn.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
@@ -733,29 +1178,37 @@ function createTagSelectorWidget(node, inputName, inputData) {
       removePill(pill);
     });
 
-    editEl.addEventListener("pointerdown", (e) => e.stopPropagation());
-    editEl.addEventListener("click", (e) => e.stopPropagation());
-    editEl.addEventListener("dblclick", (e) => e.stopPropagation());
-    editEl.addEventListener("keydown", (e) => {
-      e.stopPropagation();
-      if (e.key === "Escape") {
-        e.preventDefault();
-        cancelPillEdit(pill);
-        el.focus({ preventScroll: true });
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        mergeOrCommitPillEdit(pill, editEl.value);
-      }
-    });
-    editEl.addEventListener("keyup", (e) => e.stopPropagation());
-    editEl.addEventListener("blur", () => {
-      if (pill.editing) {
-        mergeOrCommitPillEdit(pill, editEl.value);
-      }
-    });
+    if (!isGroup) {
+      editEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+      editEl.addEventListener("click", (e) => e.stopPropagation());
+      editEl.addEventListener("dblclick", (e) => e.stopPropagation());
+      editEl.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          cancelPillEdit(pill);
+          el.focus({ preventScroll: true });
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          mergeOrCommitPillEdit(pill, editEl.value);
+        }
+      });
+      editEl.addEventListener("keyup", (e) => e.stopPropagation());
+      editEl.addEventListener("blur", () => {
+        if (pill.editing) {
+          mergeOrCommitPillEdit(pill, editEl.value);
+        }
+      });
+    }
 
     el.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || pill.editing || e.target === removeBtn || activeDrag) {
+      if (
+        e.button !== 0 ||
+        pill.editing ||
+        e.target === removeBtn ||
+        e.target === moreBtn ||
+        activeDrag
+      ) {
         return;
       }
       e.stopPropagation();
@@ -926,7 +1379,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     });
 
     el.addEventListener("click", (e) => {
-      if (pill.editing || e.target === removeBtn) {
+      if (pill.editing || e.target === removeBtn || e.target === moreBtn) {
         return;
       }
       e.stopPropagation();
@@ -940,7 +1393,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     });
 
     el.addEventListener("dblclick", (e) => {
-      if (pill.editing || e.target === removeBtn) {
+      if (pill.editing || e.target === removeBtn || e.target === moreBtn) {
         return;
       }
       e.preventDefault();
@@ -950,7 +1403,11 @@ function createTagSelectorWidget(node, inputName, inputData) {
         applyPillVisualState(pill);
         notifyValueChange();
       }
-      startPillEdit(pill);
+      if (pill.isGroup) {
+        openGroupPopover(pill);
+      } else {
+        startPillEdit(pill);
+      }
     });
 
     el.addEventListener("keydown", (e) => {
@@ -965,7 +1422,11 @@ function createTagSelectorWidget(node, inputName, inputData) {
         notifyValueChange();
       } else if (e.key === "F2") {
         e.preventDefault();
-        startPillEdit(pill);
+        if (pill.isGroup) {
+          openGroupPopover(pill);
+        } else {
+          startPillEdit(pill);
+        }
       } else if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
         removePill(pill, { focusNext: true });
@@ -981,11 +1442,685 @@ function createTagSelectorWidget(node, inputName, inputData) {
     });
 
     el.addEventListener("keyup", (e) => e.stopPropagation());
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openPillContextMenu(e.clientX, e.clientY, pill);
+    });
 
-    chipsContainer.insertBefore(el, quickInput);
+    if (insertBeforeNode) {
+      chipsContainer.insertBefore(el, insertBeforeNode);
+    } else {
+      chipsContainer.insertBefore(el, quickInput);
+    }
     pills.push(pill);
     return pill;
   };
+
+  const ungroupPill = (pill) => {
+    if (!pill || !pill.isGroup) {
+      return;
+    }
+    if (groupPopoverCleanup?.targetPill === pill) {
+      closeGroupPopover({ restoreFocus: false });
+    }
+    const idx = pills.indexOf(pill);
+    if (idx === -1) {
+      return;
+    }
+    const nextSibling = pills[idx + 1]?.el || quickInput;
+    const dedupe = getDeduplicateEnabled();
+    const seen = new Set();
+    if (dedupe) {
+      for (const other of pills) {
+        if (other !== pill && !other.isGroup) {
+          seen.add(normalizeTagKey(other.tag));
+        }
+      }
+    }
+
+    const replacementPills = [];
+    for (const sub of pill.subTags || []) {
+      const clean = String(sub?.tag ?? "").trim();
+      if (!clean) {
+        continue;
+      }
+      const key = normalizeTagKey(clean);
+      if (dedupe && seen.has(key)) {
+        continue;
+      }
+      if (dedupe) {
+        seen.add(key);
+      }
+      const created = createPill(clean, pill.active && sub.active !== false, pill.group, {
+        insertBeforeNode: nextSibling,
+      });
+      pills.pop();
+      replacementPills.push(created);
+    }
+
+    pills.splice(idx, 1, ...replacementPills);
+    pill.el.remove();
+    notifyValueChange();
+  };
+
+  const convertPillToGroup = (pill) => {
+    if (!pill || pill.isGroup) {
+      return;
+    }
+    const idx = pills.indexOf(pill);
+    if (idx === -1) {
+      return;
+    }
+    const nextSibling = pills[idx + 1]?.el || quickInput;
+    const groupItem = {
+      tag: formatGroupToken("", [{ tag: pill.tag, active: pill.active }]),
+      active: true,
+      group: pill.group,
+      isGroup: true,
+      name: "",
+      tags: [{ tag: pill.tag, active: pill.active }],
+    };
+    const groupPill = createPill(groupItem, true, pill.group, { insertBeforeNode: nextSibling });
+    pills.pop();
+    pills.splice(idx, 1, groupPill);
+    pill.el.remove();
+    notifyValueChange();
+    openGroupPopover(groupPill, { focusInput: true });
+  };
+
+  const createNewGroupPill = () => {
+    if (rawMode) {
+      return;
+    }
+    const preserveGroups = isPreserveGroupsEnabled() || pills.some((p) => p.group > 0);
+    const targetGroup = preserveGroups && pills.length > 0 ? Math.max(...pills.map((p) => p.group)) : 0;
+    const emptyGroupItem = {
+      tag: "",
+      active: true,
+      group: targetGroup,
+      isGroup: true,
+      name: "",
+      tags: [],
+    };
+    const groupPill = createPill(emptyGroupItem, true, targetGroup);
+    updateFooterAndInput();
+    openGroupPopover(groupPill, { focusInput: true });
+  };
+
+  function openGroupPopover(pill, { focusInput = false } = {}) {
+    if (!pill || !pill.isGroup) {
+      return;
+    }
+    if (groupPopoverCleanup?.targetPill === pill) {
+      closeGroupPopover({ restoreFocus: true });
+      return;
+    }
+    closeContextMenu();
+    closeColorPopover({ restoreFocus: false });
+    closeGroupPopover({ restoreFocus: false });
+
+    const popover = document.createElement("div");
+    popover.className = "ts-group-popover";
+    popover.setAttribute("role", "dialog");
+    popover.setAttribute("aria-label", "Edit tag group");
+
+    const effectiveColors = resolveEffectiveColors(
+      node?.properties?.ts_colors,
+      getGlobalColors(),
+      tabs[selectedTabIndex]?.colors,
+    );
+    popover.style.setProperty("--ts-pill-active-bg", effectiveColors.activeBg);
+    popover.style.setProperty("--ts-pill-active-text", effectiveColors.activeText);
+    popover.style.setProperty("--ts-pill-inactive-bg", effectiveColors.inactiveBg);
+    popover.style.setProperty("--ts-pill-inactive-text", effectiveColors.inactiveText);
+    popover.style.setProperty("--ts-text", effectiveColors.text);
+
+    const supportsPopover =
+      typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
+    if (supportsPopover) {
+      popover.setAttribute("popover", "manual");
+    }
+
+    const header = document.createElement("div");
+    header.className = "ts-group-popover-header";
+
+    const titleEl = document.createElement("span");
+    titleEl.className = "ts-group-popover-title";
+    titleEl.title = "Click to rename group";
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ts-color-popover-close";
+    closeBtn.textContent = "×";
+    closeBtn.title = "Close";
+    closeBtn.setAttribute("aria-label", "Close group editor");
+
+    header.appendChild(titleEl);
+    header.appendChild(closeBtn);
+    popover.appendChild(header);
+
+    const subHeader = document.createElement("div");
+    subHeader.className = "ts-group-popover-sub";
+
+    const countSpan = document.createElement("span");
+    const enableGroupBtn = document.createElement("button");
+    enableGroupBtn.type = "button";
+    enableGroupBtn.className = "ts-group-popover-enable-link";
+    enableGroupBtn.textContent = "Group off — enable";
+    enableGroupBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    enableGroupBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      pill.active = true;
+      applyPillVisualState(pill);
+      refreshGroupHeader();
+      notifyValueChange();
+    });
+
+    subHeader.appendChild(countSpan);
+    subHeader.appendChild(enableGroupBtn);
+    popover.appendChild(subHeader);
+
+    const pillsWrap = document.createElement("div");
+    pillsWrap.className = "ts-group-popover-pills";
+    pillsWrap.setAttribute("role", "list");
+
+    const subInput = document.createElement("input");
+    subInput.type = "text";
+    subInput.className = "ts-quick-input";
+    subInput.spellcheck = false;
+    subInput.autocomplete = "off";
+    subInput.placeholder = strings.placeholderEmpty;
+    pillsWrap.appendChild(subInput);
+    popover.appendChild(pillsWrap);
+
+    const popFooter = document.createElement("div");
+    popFooter.className = "ts-group-popover-footer";
+
+    const footerLeft = document.createElement("div");
+    footerLeft.className = "ts-group-popover-footer-left";
+    const btnGroupAll = createToolbarButton("All", "Enable all tags in group");
+    const btnGroupNone = createToolbarButton("None", "Disable all tags in group");
+    footerLeft.appendChild(btnGroupAll);
+    footerLeft.appendChild(btnGroupNone);
+
+    const btnUngroup = createToolbarButton("Ungroup", "Flatten group into individual tags");
+    popFooter.appendChild(footerLeft);
+    popFooter.appendChild(btnUngroup);
+    popover.appendChild(popFooter);
+
+    let editingTitle = false;
+    const refreshGroupHeader = () => {
+      const subs = pill.subTags || [];
+      const activeSub = subs.filter((s) => s.active !== false).length;
+      const totalSub = subs.length;
+      const displayLabel = pill.groupName || (subs.length > 0 ? subs.map((s) => s.tag).join(", ") : "New tag group");
+      if (!editingTitle) {
+        titleEl.textContent = displayLabel;
+      }
+      countSpan.textContent = `${activeSub}/${totalSub} active`;
+      enableGroupBtn.style.display = pill.active ? "none" : "inline-flex";
+      btnGroupAll.disabled = subs.every((s) => s.active !== false);
+      btnGroupNone.disabled = subs.every((s) => s.active === false);
+      btnUngroup.disabled = totalSub === 0;
+      subInput.placeholder = totalSub === 0 ? strings.placeholderEmpty : strings.placeholderMore;
+      const textForMeasure = subInput.value || subInput.placeholder;
+      const measured = Math.ceil(measureTextWidth(textForMeasure, subInput)) + 20;
+      subInput.style.width = `${Math.max(58, Math.min(220, measured))}px`;
+    };
+
+    const startTitleEdit = () => {
+      if (editingTitle) {
+        return;
+      }
+      editingTitle = true;
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "ts-group-popover-title-input";
+      input.placeholder = "Group name (optional)…";
+      input.value = pill.groupName || "";
+      titleEl.style.display = "none";
+      header.insertBefore(input, closeBtn);
+
+      let done = false;
+      const finishTitle = (commit) => {
+        if (done) {
+          return;
+        }
+        done = true;
+        editingTitle = false;
+        const nextName = sanitizeGroupName(input.value);
+        input.remove();
+        titleEl.style.display = "";
+        if (commit && nextName !== pill.groupName) {
+          pill.groupName = nextName;
+          applyPillVisualState(pill);
+          notifyValueChange();
+        }
+        refreshGroupHeader();
+      };
+
+      input.addEventListener("pointerdown", (e) => e.stopPropagation());
+      input.addEventListener("click", (e) => e.stopPropagation());
+      input.addEventListener("dblclick", (e) => e.stopPropagation());
+      input.addEventListener("keyup", (e) => e.stopPropagation());
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          finishTitle(false);
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          finishTitle(true);
+        }
+      });
+      input.addEventListener("blur", () => finishTitle(true));
+      input.focus();
+      input.select();
+    };
+
+    titleEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    titleEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      startTitleEdit();
+    });
+
+    const renderSubPills = () => {
+      for (const child of [...pillsWrap.children]) {
+        if (child !== subInput) {
+          child.remove();
+        }
+      }
+
+      pill.subTags.forEach((sub, sIdx) => {
+        const subEl = document.createElement("div");
+        subEl.className = "ts-pill";
+        subEl.setAttribute("role", "listitem");
+        subEl.setAttribute("data-active", sub.active !== false ? "true" : "false");
+        subEl.setAttribute("aria-pressed", sub.active !== false ? "true" : "false");
+        subEl.tabIndex = 0;
+
+        const subLabel = document.createElement("span");
+        subLabel.className = "ts-pill-label";
+        subLabel.textContent = sub.tag;
+
+        const subEdit = document.createElement("input");
+        subEdit.type = "text";
+        subEdit.className = "ts-pill-editor";
+        subEdit.style.display = "none";
+        subEdit.spellcheck = false;
+        subEdit.autocomplete = "off";
+
+        const subRemove = document.createElement("button");
+        subRemove.type = "button";
+        subRemove.className = "ts-pill-remove";
+        subRemove.textContent = "×";
+        subRemove.tabIndex = -1;
+        subRemove.title = strings.removeTagTitle(sub.tag);
+        subRemove.setAttribute("aria-label", strings.removeTagTitle(sub.tag));
+
+        subEl.appendChild(subLabel);
+        subEl.appendChild(subEdit);
+        subEl.appendChild(subRemove);
+
+        let isSubEditing = false;
+        const finishSubEdit = (commit) => {
+          if (!isSubEditing) {
+            return;
+          }
+          isSubEditing = false;
+          const rawVal = subEdit.value;
+          subEdit.style.display = "none";
+          subLabel.style.display = "";
+          subRemove.style.display = "";
+          if (!commit) {
+            return;
+          }
+          const { tag: clean, active: tokActive } = stripTagToken(rawVal);
+          if (!clean) {
+            pill.subTags.splice(sIdx, 1);
+            if (pill.subTags.length === 0) {
+              cleanup({ restoreFocus: false });
+              removePill(pill);
+              return;
+            }
+          } else {
+            if (!tokActive && sub.active !== false) {
+              sub.active = false;
+            }
+            sub.tag = clean;
+            if (getDeduplicateEnabled()) {
+              const normNew = normalizeTagKey(clean);
+              for (let j = pill.subTags.length - 1; j >= 0; j -= 1) {
+                if (j !== sIdx && normalizeTagKey(pill.subTags[j].tag) === normNew) {
+                  if (pill.subTags[j].active !== false) {
+                    sub.active = true;
+                  }
+                  pill.subTags.splice(j, 1);
+                }
+              }
+            }
+          }
+          applyPillVisualState(pill);
+          renderSubPills();
+          refreshGroupHeader();
+          notifyValueChange();
+        };
+
+        const beginSubEdit = () => {
+          if (isSubEditing) {
+            return;
+          }
+          isSubEditing = true;
+          const width = Math.max(68, Math.min(220, Math.ceil(measureTextWidth(sub.tag, subEdit)) + 22));
+          subEdit.style.width = `${width}px`;
+          subEdit.value = sub.tag;
+          subLabel.style.display = "none";
+          subRemove.style.display = "none";
+          subEdit.style.display = "inline-block";
+          subEdit.focus();
+          subEdit.select();
+        };
+
+        subEdit.addEventListener("pointerdown", (e) => e.stopPropagation());
+        subEdit.addEventListener("click", (e) => e.stopPropagation());
+        subEdit.addEventListener("dblclick", (e) => e.stopPropagation());
+        subEdit.addEventListener("keyup", (e) => e.stopPropagation());
+        subEdit.addEventListener("keydown", (e) => {
+          e.stopPropagation();
+          if (e.key === "Escape") {
+            e.preventDefault();
+            finishSubEdit(false);
+            subEl.focus({ preventScroll: true });
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            finishSubEdit(true);
+          }
+        });
+        subEdit.addEventListener("blur", () => finishSubEdit(true));
+
+        subRemove.addEventListener("pointerdown", (e) => e.stopPropagation());
+        subRemove.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          pill.subTags.splice(sIdx, 1);
+          if (pill.subTags.length === 0) {
+            cleanup({ restoreFocus: false });
+            removePill(pill);
+            return;
+          }
+          applyPillVisualState(pill);
+          renderSubPills();
+          refreshGroupHeader();
+          notifyValueChange();
+        });
+
+        subEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+        subEl.addEventListener("click", (e) => {
+          if (isSubEditing || e.target === subRemove) {
+            return;
+          }
+          e.stopPropagation();
+          sub.active = sub.active === false;
+          subEl.setAttribute("data-active", sub.active ? "true" : "false");
+          subEl.setAttribute("aria-pressed", sub.active ? "true" : "false");
+          applyPillVisualState(pill);
+          refreshGroupHeader();
+          notifyValueChange();
+        });
+        subEl.addEventListener("dblclick", (e) => {
+          if (isSubEditing || e.target === subRemove) {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          beginSubEdit();
+        });
+        subEl.addEventListener("keyup", (e) => e.stopPropagation());
+        subEl.addEventListener("keydown", (e) => {
+          if (isSubEditing) {
+            return;
+          }
+          e.stopPropagation();
+          if (e.key === " " || e.key === "Enter") {
+            e.preventDefault();
+            sub.active = sub.active === false;
+            subEl.setAttribute("data-active", sub.active ? "true" : "false");
+            subEl.setAttribute("aria-pressed", sub.active ? "true" : "false");
+            applyPillVisualState(pill);
+            refreshGroupHeader();
+            notifyValueChange();
+          } else if (e.key === "F2") {
+            e.preventDefault();
+            beginSubEdit();
+          } else if (e.key === "Delete" || e.key === "Backspace") {
+            e.preventDefault();
+            pill.subTags.splice(sIdx, 1);
+            if (pill.subTags.length === 0) {
+              cleanup({ restoreFocus: false });
+              removePill(pill, { focusNext: true });
+              return;
+            }
+            applyPillVisualState(pill);
+            renderSubPills();
+            refreshGroupHeader();
+            notifyValueChange();
+          }
+        });
+
+        pillsWrap.insertBefore(subEl, subInput);
+      });
+
+      refreshGroupHeader();
+    };
+
+    const addSubTokens = (rawTokens) => {
+      const dedupe = getDeduplicateEnabled();
+      const parsed = parseTagStates(rawTokens, { preserveGroups: false, deduplicate: dedupe });
+      const flat = expandTagItems(parsed);
+      if (flat.length === 0) {
+        return false;
+      }
+      const existing = new Map();
+      for (const s of pill.subTags) {
+        existing.set(normalizeTagKey(s.tag), s);
+      }
+      let changed = false;
+      for (const item of flat) {
+        const key = normalizeTagKey(item.tag);
+        if (dedupe && existing.has(key)) {
+          const prev = existing.get(key);
+          if (item.active && prev.active === false) {
+            prev.active = true;
+            changed = true;
+          }
+          continue;
+        }
+        const entry = { tag: item.tag, active: item.active !== false };
+        pill.subTags.push(entry);
+        if (dedupe) {
+          existing.set(key, entry);
+        }
+        changed = true;
+      }
+      if (changed) {
+        applyPillVisualState(pill);
+        renderSubPills();
+        notifyValueChange();
+      }
+      return changed;
+    };
+
+    subInput.addEventListener("pointerdown", (e) => e.stopPropagation());
+    subInput.addEventListener("keyup", (e) => e.stopPropagation());
+    subInput.addEventListener("input", () => {
+      const val = subInput.value;
+      const splitAt = findLastTopLevelDelimiter(val);
+      if (splitAt === -1) {
+        refreshGroupHeader();
+        return;
+      }
+      const toCommit = val.slice(0, splitAt);
+      const remainder = val.slice(splitAt + 1).replace(/^\s+/, "");
+      subInput.value = remainder;
+      if (toCommit.trim()) {
+        addSubTokens(toCommit);
+      }
+      refreshGroupHeader();
+    });
+    subInput.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const pending = subInput.value;
+        subInput.value = "";
+        if (pending.trim()) {
+          addSubTokens(pending);
+        }
+        refreshGroupHeader();
+      } else if (e.key === "Backspace" && !subInput.value && pill.subTags.length > 0) {
+        e.preventDefault();
+        pill.subTags.pop();
+        if (pill.subTags.length === 0) {
+          cleanup({ restoreFocus: false });
+          removePill(pill);
+          return;
+        }
+        applyPillVisualState(pill);
+        renderSubPills();
+        notifyValueChange();
+      }
+    });
+
+    btnGroupAll.addEventListener("click", (e) => {
+      e.stopPropagation();
+      let changed = !pill.active;
+      pill.active = true;
+      for (const s of pill.subTags) {
+        if (s.active === false) {
+          s.active = true;
+          changed = true;
+        }
+      }
+      if (changed) {
+        applyPillVisualState(pill);
+        renderSubPills();
+        notifyValueChange();
+      }
+    });
+
+    btnGroupNone.addEventListener("click", (e) => {
+      e.stopPropagation();
+      let changed = false;
+      for (const s of pill.subTags) {
+        if (s.active !== false) {
+          s.active = false;
+          changed = true;
+        }
+      }
+      if (changed) {
+        applyPillVisualState(pill);
+        renderSubPills();
+        notifyValueChange();
+      }
+    });
+
+    btnUngroup.addEventListener("click", (e) => {
+      e.stopPropagation();
+      ungroupPill(pill);
+    });
+
+    renderSubPills();
+    document.body.appendChild(popover);
+
+    let usedNativePopover = false;
+    if (supportsPopover) {
+      try {
+        popover.showPopover();
+        usedNativePopover = true;
+      } catch {
+        usedNativePopover = false;
+      }
+    }
+    if (!usedNativePopover) {
+      popover.classList.add("ts-group-popover--open");
+    }
+
+    const anchorEl = pill.moreBtn || pill.el;
+    const anchorRect = pill.el.getBoundingClientRect();
+    const popRect = popover.getBoundingClientRect();
+    const left = Math.max(8, Math.min(anchorRect.left, window.innerWidth - popRect.width - 8));
+    let top = anchorRect.bottom + 6;
+    if (top + popRect.height > window.innerHeight - 8) {
+      top = Math.max(8, anchorRect.top - popRect.height - 6);
+    }
+    popover.style.left = `${left}px`;
+    popover.style.top = `${top}px`;
+
+    pill.moreBtn?.setAttribute("aria-expanded", "true");
+
+    let closed = false;
+    const onOutsidePointer = (evt) => {
+      if (!popover.contains(evt.target) && !pill.el.contains(evt.target)) {
+        cleanup({ restoreFocus: false });
+      }
+    };
+    const onEscape = (evt) => {
+      if (evt.key === "Escape") {
+        evt.preventDefault();
+        evt.stopPropagation();
+        cleanup({ restoreFocus: true });
+      }
+    };
+
+    const cleanup = ({ restoreFocus = false } = {}) => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      window.removeEventListener("pointerdown", onOutsidePointer, true);
+      window.removeEventListener("keydown", onEscape, true);
+      if (subInput.value.trim()) {
+        addSubTokens(subInput.value);
+        subInput.value = "";
+      }
+      if (usedNativePopover) {
+        try {
+          if (popover.matches(":popover-open")) {
+            popover.hidePopover();
+          }
+        } catch {
+          // Ignore
+        }
+      }
+      popover.classList.remove("ts-group-popover--open");
+      popover.remove();
+      pill.moreBtn?.setAttribute("aria-expanded", "false");
+      groupPopoverCleanup = null;
+      if (pill.subTags.length === 0 && pills.includes(pill)) {
+        removePill(pill);
+        return;
+      }
+      if (restoreFocus) {
+        anchorEl.focus({ preventScroll: true });
+      }
+    };
+    cleanup.targetPill = pill;
+
+    closeBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      cleanup({ restoreFocus: true });
+    });
+
+    window.addEventListener("pointerdown", onOutsidePointer, true);
+    window.addEventListener("keydown", onEscape, true);
+    groupPopoverCleanup = cleanup;
+
+    if (focusInput) {
+      subInput.focus({ preventScroll: true });
+    }
+  }
 
   const clearPillsDOM = () => {
     for (const p of pills) {
@@ -1002,9 +2137,17 @@ function createTagSelectorWidget(node, inputName, inputData) {
     for (const p of pills) {
       if (p.active !== targetActive) {
         p.active = targetActive;
-        applyPillVisualState(p);
         changed = true;
       }
+      if (targetActive && p.isGroup) {
+        for (const sub of p.subTags || []) {
+          if (sub.active === false) {
+            sub.active = true;
+            changed = true;
+          }
+        }
+      }
+      applyPillVisualState(p);
     }
     if (changed) {
       notifyValueChange();
@@ -1032,10 +2175,32 @@ function createTagSelectorWidget(node, inputName, inputData) {
   };
 
   const copyActiveTags = async () => {
-    const activeStr = formatTagStates(
-      rawMode ? parseTagStates(rawEdit.value, { preserveGroups: isPreserveGroupsEnabled() }) : combinedItems(),
-      { includeInactive: false, separator: ", ", preserveGroups: isPreserveGroupsEnabled() },
-    );
+    const mode = getTabOutputMode();
+    const snapshot = getTabSnapshotList();
+    const selectedTabs = mode === "active_tab" ? [snapshot[selectedTabIndex]] : snapshot;
+    const preserveGroups = isPreserveGroupsEnabled();
+    const dedupe = getDeduplicateEnabled();
+    const seen = new Set();
+    const activeItems = [];
+    selectedTabs.forEach((tab, tabIdx) => {
+      for (const item of expandTagItems(tab?.items ?? [])) {
+        if (item.active === false) {
+          continue;
+        }
+        const key = normalizeTagKey(item.tag);
+        if (dedupe && seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        const group = preserveGroups ? tabIdx * 10000 + (Number(item.group) || 0) : 0;
+        activeItems.push({ tag: item.tag, active: true, group });
+      }
+    });
+    const activeStr = formatTagStates(activeItems, {
+      includeInactive: false,
+      separator: ", ",
+      preserveGroups,
+    });
     try {
       await navigator.clipboard?.writeText?.(activeStr);
       if (copyFeedbackTimer) {
@@ -1052,9 +2217,13 @@ function createTagSelectorWidget(node, inputName, inputData) {
   };
 
   const clearAllTags = () => {
+    closeGroupPopover({ restoreFocus: false });
     quickInput.value = "";
     rawEdit.value = "";
     clearPillsDOM();
+    if (tabs[selectedTabIndex]) {
+      tabs[selectedTabIndex].items = [];
+    }
     notifyValueChange();
     if (rawMode) {
       rawEdit.focus();
@@ -1063,16 +2232,648 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
   };
 
-  const rebuildPillsFromText = (rawText) => {
+  const rebuildPillsFromItems = (items) => {
     clearPillsDOM();
-    const preserveGroups = isPreserveGroupsEnabled() || hasBlankLineGroups(rawText);
-    const dedupe = getDeduplicateEnabled();
-    const parsed = parseTagStates(rawText, { preserveGroups, deduplicate: dedupe });
-    for (const item of parsed) {
-      createPill(item.tag, item.active, item.group);
+    for (const item of items || []) {
+      createPill(item, item.active !== false, item.group ?? 0);
     }
     updateFooterAndInput();
   };
+
+  const rebuildPillsFromText = (rawText) => {
+    const preserveGroups = isPreserveGroupsEnabled() || hasBlankLineGroups(rawText);
+    const dedupe = getDeduplicateEnabled();
+    const parsed = parseTagStates(rawText, { preserveGroups, deduplicate: dedupe });
+    rebuildPillsFromItems(parsed);
+  };
+
+  const refreshTabOverflowObserver = () => {
+    if (tabOverflowObserver) {
+      tabOverflowObserver.disconnect();
+      tabOverflowObserver = null;
+    }
+    if (
+      typeof CSS !== "undefined" &&
+      typeof CSS.supports === "function" &&
+      CSS.supports("animation-timeline", "scroll()")
+    ) {
+      tablist.classList.remove("ts-more-start", "ts-more-end");
+      return;
+    }
+    if (typeof IntersectionObserver !== "function" || tabElements.length === 0) {
+      tablist.classList.remove("ts-more-start", "ts-more-end");
+      return;
+    }
+    const first = tabElements[0];
+    const last = tabElements[tabElements.length - 1];
+    tabOverflowObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const overflowed = entry.intersectionRatio < 1;
+          if (entry.target === first) {
+            tablist.classList.toggle("ts-more-start", overflowed);
+          }
+          if (entry.target === last) {
+            tablist.classList.toggle("ts-more-end", overflowed);
+          }
+        }
+      },
+      { root: tablist, threshold: 1, rootMargin: "1px" },
+    );
+    tabOverflowObserver.observe(first);
+    if (last !== first) {
+      tabOverflowObserver.observe(last);
+    } else {
+      tablist.classList.remove("ts-more-end");
+    }
+  };
+
+  const loadTabIntoUI = (idx) => {
+    const tab = tabs[idx];
+    if (!tab) {
+      return;
+    }
+    const items = tab.items || [];
+    const preserveGroups = isPreserveGroupsEnabled() || items.some((it) => (Number(it.group) || 0) > 0);
+    quickInput.value = "";
+    rebuildPillsFromItems(items);
+    rawEdit.value = formatTabRawEditorText(items, { preserveGroups });
+  };
+
+  const selectTab = (idx, { focusTab = false, emit = true } = {}) => {
+    const nextIdx = Math.max(0, Math.min(idx, tabs.length - 1));
+    if (nextIdx === selectedTabIndex) {
+      if (focusTab && tabElements[nextIdx]) {
+        tabElements[nextIdx].focus({ preventScroll: true });
+      }
+      return;
+    }
+    closeGroupPopover({ restoreFocus: false });
+    syncActiveTabFromUI();
+    selectedTabIndex = nextIdx;
+    applyActiveTabTheme();
+    loadTabIntoUI(selectedTabIndex);
+    renderTabBar({ focusTabIndex: focusTab ? selectedTabIndex : null });
+    updateFooterAndInput();
+    if (emit && !syncing) {
+      notifyValueChange();
+    }
+    if (rawMode) {
+      rawEdit.focus();
+    }
+  };
+
+  const renameTab = (idx, newName) => {
+    const tab = tabs[idx];
+    if (!tab) {
+      return;
+    }
+    const clean = sanitizeTabName(newName, "");
+    if (!clean || clean === tab.name) {
+      return;
+    }
+    tab.name = clean;
+    renderTabBar();
+    notifyValueChange();
+  };
+
+  const moveTab = (fromIdx, toIdx, { focusMoved = true } = {}) => {
+    if (fromIdx < 0 || fromIdx >= tabs.length) {
+      return false;
+    }
+    const clampedTarget = Math.max(0, Math.min(toIdx, tabs.length));
+    let finalIdx = clampedTarget > fromIdx ? clampedTarget - 1 : clampedTarget;
+    finalIdx = Math.max(0, Math.min(finalIdx, tabs.length - 1));
+    if (finalIdx === fromIdx) {
+      return false;
+    }
+    syncActiveTabFromUI();
+    const selectedTabObj = tabs[selectedTabIndex];
+    const [moved] = tabs.splice(fromIdx, 1);
+    tabs.splice(finalIdx, 0, moved);
+    selectedTabIndex = tabs.indexOf(selectedTabObj);
+    syncTabColorsToProperties();
+    applyActiveTabTheme();
+    renderTabBar({ focusTabIndex: focusMoved ? finalIdx : null });
+    notifyValueChange();
+    announce(strings.announcedTabMove(moved.name, finalIdx + 1, tabs.length));
+    return true;
+  };
+
+  const duplicateTab = (idx) => {
+    if (!tabs[idx]) {
+      return;
+    }
+    syncActiveTabFromUI();
+    const source = tabs[idx];
+    const copyName = sanitizeTabName(`${source.name} (copy)`, "Tab copy");
+    const cloned = {
+      id: nextTabId(),
+      name: copyName,
+      items: source.items.map((it) => ({ ...it })),
+      colors: source.colors ? { ...source.colors } : null,
+    };
+    tabs.splice(idx + 1, 0, cloned);
+    selectedTabIndex = idx + 1;
+    syncTabColorsToProperties();
+    applyActiveTabTheme();
+    loadTabIntoUI(selectedTabIndex);
+    renderTabBar();
+    notifyValueChange();
+  };
+
+  const deleteTab = (idx, { focusRemaining = false } = {}) => {
+    if (tabs.length <= 1 || idx < 0 || idx >= tabs.length) {
+      return;
+    }
+    syncActiveTabFromUI();
+    tabs.splice(idx, 1);
+    if (selectedTabIndex >= tabs.length) {
+      selectedTabIndex = tabs.length - 1;
+    } else if (idx < selectedTabIndex) {
+      selectedTabIndex -= 1;
+    } else if (idx === selectedTabIndex) {
+      selectedTabIndex = Math.min(idx, tabs.length - 1);
+    }
+    syncTabColorsToProperties();
+    applyActiveTabTheme();
+    loadTabIntoUI(selectedTabIndex);
+    renderTabBar({ focusTabIndex: focusRemaining ? selectedTabIndex : null });
+    notifyValueChange();
+  };
+
+  const startTabRename = (idx, { focusQuickInputOnCommit = false } = {}) => {
+    const tab = tabs[idx];
+    const tabEl = tabElements[idx];
+    if (!tab || !tabEl) {
+      return;
+    }
+    const dotEl = tabEl.querySelector(".ts-tab-dot");
+    const labelEl = tabEl.querySelector(".ts-tab-label");
+    const countEl = tabEl.querySelector(".ts-tab-count");
+    const closeBtn = tabEl.querySelector(".ts-tab-close");
+    if (!labelEl || tabEl.dataset.editing === "true") {
+      return;
+    }
+    tabEl.dataset.editing = "true";
+
+    const editEl = document.createElement("input");
+    editEl.type = "text";
+    editEl.className = "ts-tab-editor";
+    editEl.spellcheck = false;
+    editEl.autocomplete = "off";
+    editEl.value = tab.name;
+    editEl.style.width = `${Math.max(48, Math.min(140, Math.ceil(measureTextWidth(tab.name, tabEl)) + 18))}px`;
+
+    if (dotEl) {
+      dotEl.style.display = "none";
+    }
+    labelEl.style.display = "none";
+    if (countEl) {
+      countEl.style.display = "none";
+    }
+    if (closeBtn) {
+      closeBtn.style.display = "none";
+    }
+    tabEl.insertBefore(editEl, labelEl);
+
+    let finished = false;
+    const finish = (commit, returnFocusToInput) => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      tabEl.dataset.editing = "false";
+      const candidate = editEl.value;
+      editEl.remove();
+      if (dotEl) {
+        dotEl.style.display = "";
+      }
+      labelEl.style.display = "";
+      if (countEl) {
+        countEl.style.display = "";
+      }
+      if (closeBtn) {
+        closeBtn.style.display = "";
+      }
+      if (commit) {
+        renameTab(idx, candidate);
+      }
+      if (returnFocusToInput && !rawMode) {
+        quickInput.focus({ preventScroll: true });
+      }
+    };
+
+    editEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    editEl.addEventListener("click", (e) => e.stopPropagation());
+    editEl.addEventListener("dblclick", (e) => e.stopPropagation());
+    editEl.addEventListener("keyup", (e) => e.stopPropagation());
+    editEl.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finish(false, false);
+        tabElements[idx]?.focus({ preventScroll: true });
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        finish(true, focusQuickInputOnCommit);
+        if (!focusQuickInputOnCommit) {
+          tabElements[idx]?.focus({ preventScroll: true });
+        }
+      }
+    });
+    editEl.addEventListener("blur", () => finish(true, false));
+
+    editEl.focus();
+    editEl.select();
+  };
+
+  const addTab = ({ focusRename = true } = {}) => {
+    syncActiveTabFromUI();
+    const existingNames = new Set(tabs.map((t) => t.name.toLowerCase()));
+    let num = tabs.length + 1;
+    let candidate = `Tab ${num}`;
+    while (existingNames.has(candidate.toLowerCase())) {
+      num += 1;
+      candidate = `Tab ${num}`;
+    }
+    let initialColors = null;
+    if (getRandomTabColorEnabled()) {
+      const used = tabs.map((t) => t.colors?.activeBg).filter(Boolean);
+      initialColors = pickRandomTabColor(used);
+    }
+    const created = { id: nextTabId(), name: candidate, items: [], colors: initialColors };
+    tabs.push(created);
+    selectedTabIndex = tabs.length - 1;
+    syncTabColorsToProperties();
+    applyActiveTabTheme();
+    loadTabIntoUI(selectedTabIndex);
+    renderTabBar();
+    notifyValueChange();
+    if (focusRename) {
+      startTabRename(selectedTabIndex, { focusQuickInputOnCommit: true });
+    }
+  };
+
+  const randomizeTabColor = (idx) => {
+    const tab = tabs[idx];
+    if (!tab) {
+      return;
+    }
+    const currentBg = tab.colors?.activeBg;
+    const used = currentBg ? [currentBg] : [];
+    const picked = pickRandomTabColor(used);
+    tab.colors = sanitizeNodeColors({ ...(tab.colors || {}), ...picked });
+    syncTabColorsToProperties();
+    applyActiveTabTheme();
+    renderTabBar();
+    node?.setDirtyCanvas?.(true, false);
+  };
+
+  const openTabContextMenu = (clientX, clientY, idx) => {
+    closeContextMenu();
+    const tab = tabs[idx];
+    if (!tab) {
+      return;
+    }
+    const isCurrent = idx === selectedTabIndex;
+    const currentItems = isCurrent ? getLiveActiveTabItems() : tab.items;
+    const hasInactive = currentItems.some((it) => it.active === false);
+    const hasActive = currentItems.some((it) => it.active !== false);
+
+    const setTabItemsActive = (targetActive) => {
+      if (isCurrent) {
+        if (rawMode) {
+          const updated = currentItems.map((it) => ({ ...it, active: targetActive }));
+          tabs[idx].items = updated;
+          rawEdit.value = formatTabRawEditorText(updated, {
+            preserveGroups: isPreserveGroupsEnabled(),
+          });
+          notifyValueChange();
+        } else {
+          setAllPillsActive(targetActive);
+        }
+      } else {
+        tab.items = tab.items.map((it) => ({ ...it, active: targetActive }));
+        renderTabBar();
+        notifyValueChange();
+      }
+    };
+
+    const cleanup = mountContextMenu(
+      clientX,
+      clientY,
+      [
+        {
+          label: strings.tabMenuRename,
+          onClick: () => startTabRename(idx),
+        },
+        {
+          label: strings.tabMenuDuplicate,
+          onClick: () => duplicateTab(idx),
+        },
+        {
+          label: strings.tabMenuColors,
+          onClick: () => openColorPopover({ initialScope: "tab", targetTabIndex: idx }),
+        },
+        {
+          label: strings.tabMenuRandomizeColor,
+          onClick: () => randomizeTabColor(idx),
+        },
+        { separator: true },
+        {
+          label: strings.tabMenuEnableAll,
+          disabled: !hasInactive,
+          onClick: () => setTabItemsActive(true),
+        },
+        {
+          label: strings.tabMenuDisableAll,
+          disabled: !hasActive,
+          onClick: () => setTabItemsActive(false),
+        },
+        { separator: true },
+        {
+          label: strings.tabMenuMoveLeft,
+          disabled: idx <= 0,
+          onClick: () => moveTab(idx, idx - 1, { focusMoved: false }),
+        },
+        {
+          label: strings.tabMenuMoveRight,
+          disabled: idx >= tabs.length - 1,
+          onClick: () => moveTab(idx, idx + 2, { focusMoved: false }),
+        },
+        {
+          label: strings.tabMenuDelete,
+          disabled: tabs.length <= 1,
+          onClick: () => deleteTab(idx),
+        },
+      ],
+      () => {
+        activeMenu = null;
+      },
+    );
+    activeMenu = { cleanup };
+  };
+
+  function renderTabBar({ focusTabIndex = null } = {}) {
+    tablist.innerHTML = "";
+    tabElements = [];
+    const snapshot = getTabSnapshotList();
+
+    tabs.forEach((tab, idx) => {
+      const isSelected = idx === selectedTabIndex;
+      const tabEl = document.createElement("button");
+      tabEl.type = "button";
+      tabEl.id = tab.id;
+      tabEl.className = "ts-tab";
+      tabEl.setAttribute("role", "tab");
+      tabEl.setAttribute("aria-selected", isSelected ? "true" : "false");
+      tabEl.tabIndex = isSelected ? 0 : -1;
+      tabEl.title = strings.tabTooltip(tab.name);
+
+      if (tab.colors?.activeBg) {
+        tabEl.style.setProperty("--ts-tab-accent", tab.colors.activeBg);
+        const dotEl = document.createElement("span");
+        dotEl.className = "ts-tab-dot";
+        dotEl.setAttribute("aria-hidden", "true");
+        tabEl.appendChild(dotEl);
+      }
+
+      const labelEl = document.createElement("span");
+      labelEl.className = "ts-tab-label";
+      labelEl.textContent = tab.name;
+
+      const countEl = document.createElement("span");
+      countEl.className = "ts-tab-count";
+      const items = snapshot[idx]?.items ?? [];
+      const activeCount = items.filter((it) => it.active !== false).length;
+      countEl.textContent = items.length > 0 ? `${activeCount}/${items.length}` : "0";
+
+      tabEl.appendChild(labelEl);
+      tabEl.appendChild(countEl);
+
+      if (tabs.length > 1) {
+        const closeBtn = document.createElement("span");
+        closeBtn.className = "ts-tab-close";
+        closeBtn.setAttribute("role", "button");
+        closeBtn.setAttribute("aria-label", strings.removeTabTitle(tab.name));
+        closeBtn.title = strings.removeTabTitle(tab.name);
+        closeBtn.textContent = "×";
+        closeBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+        closeBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          deleteTab(idx);
+        });
+        tabEl.appendChild(closeBtn);
+      }
+
+      let ignoreClickAfterDrag = false;
+
+      tabEl.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || tabEl.dataset.editing === "true" || activeTabDrag) {
+          return;
+        }
+        if (e.target && e.target.classList?.contains("ts-tab-close")) {
+          return;
+        }
+        e.stopPropagation();
+
+        if (tabs.length <= 1) {
+          return;
+        }
+
+        const pointerId = e.pointerId;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        let dragging = false;
+        let dropTargetIdx = idx;
+
+        const clearDropClasses = () => {
+          for (const el of tabElements) {
+            el.classList.remove("ts-tab-drop-before", "ts-tab-drop-after");
+          }
+        };
+
+        const cleanupTabDrag = ({ cancelled = false } = {}) => {
+          window.removeEventListener("pointermove", onMove, true);
+          window.removeEventListener("pointerup", onUp, true);
+          window.removeEventListener("pointercancel", onCancel, true);
+          window.removeEventListener("keydown", onDragEsc, true);
+          tabEl.removeEventListener("lostpointercapture", onLost);
+          clearDropClasses();
+          tabEl.classList.remove("ts-tab-dragging");
+          if (dragging) {
+            try {
+              if (tabEl.hasPointerCapture?.(pointerId)) {
+                tabEl.releasePointerCapture(pointerId);
+              }
+            } catch {
+              // Ignore
+            }
+            ignoreClickAfterDrag = true;
+            setTimeout(() => {
+              ignoreClickAfterDrag = false;
+            }, 50);
+            if (cancelled) {
+              announce(strings.announcedCancel);
+            }
+          }
+          activeTabDrag = null;
+        };
+
+        const onMove = (moveEvt) => {
+          if (moveEvt.pointerId !== pointerId) {
+            return;
+          }
+          const dist = Math.abs(moveEvt.clientX - startX) + Math.abs(moveEvt.clientY - startY);
+          if (!dragging) {
+            if (dist < DRAG_THRESHOLD_PX) {
+              return;
+            }
+            dragging = true;
+            activeTabDrag = cleanupTabDrag;
+            tabEl.classList.add("ts-tab-dragging");
+            try {
+              tabEl.setPointerCapture?.(pointerId);
+            } catch {
+              // Ignore
+            }
+          }
+
+          clearDropClasses();
+          dropTargetIdx = tabs.length;
+          for (let i = 0; i < tabElements.length; i += 1) {
+            const rect = tabElements[i].getBoundingClientRect();
+            const midX = rect.left + rect.width / 2;
+            if (moveEvt.clientX < midX) {
+              dropTargetIdx = i;
+              break;
+            }
+          }
+          if (dropTargetIdx !== idx && dropTargetIdx !== idx + 1) {
+            if (dropTargetIdx >= tabElements.length) {
+              tabElements[tabElements.length - 1]?.classList.add("ts-tab-drop-after");
+            } else {
+              tabElements[dropTargetIdx]?.classList.add("ts-tab-drop-before");
+            }
+          }
+        };
+
+        const onUp = (upEvt) => {
+          if (upEvt.pointerId !== pointerId) {
+            return;
+          }
+          const wasDragging = dragging;
+          const target = dropTargetIdx;
+          cleanupTabDrag({ cancelled: false });
+          if (wasDragging) {
+            moveTab(idx, target, { focusMoved: false });
+          }
+        };
+
+        const onCancel = (cancelEvt) => {
+          if (cancelEvt.pointerId !== pointerId) {
+            return;
+          }
+          cleanupTabDrag({ cancelled: true });
+        };
+
+        const onLost = () => {
+          if (dragging) {
+            cleanupTabDrag({ cancelled: true });
+          }
+        };
+
+        const onDragEsc = (keyEvt) => {
+          if (keyEvt.key === "Escape" && dragging) {
+            keyEvt.preventDefault();
+            keyEvt.stopPropagation();
+            cleanupTabDrag({ cancelled: true });
+          }
+        };
+
+        window.addEventListener("pointermove", onMove, true);
+        window.addEventListener("pointerup", onUp, true);
+        window.addEventListener("pointercancel", onCancel, true);
+        window.addEventListener("keydown", onDragEsc, true);
+        tabEl.addEventListener("lostpointercapture", onLost);
+      });
+
+      tabEl.addEventListener("click", (e) => {
+        if (tabEl.dataset.editing === "true") {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        if (ignoreClickAfterDrag) {
+          ignoreClickAfterDrag = false;
+          return;
+        }
+        selectTab(idx);
+      });
+
+      tabEl.addEventListener("dblclick", (e) => {
+        if (e.target && e.target.classList?.contains("ts-tab-close")) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        startTabRename(idx);
+      });
+
+      tabEl.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openTabContextMenu(e.clientX, e.clientY, idx);
+      });
+
+      tabEl.addEventListener("keydown", (e) => {
+        if (tabEl.dataset.editing === "true") {
+          return;
+        }
+        e.stopPropagation();
+        if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+          e.preventDefault();
+          const target = e.key === "ArrowLeft" ? idx - 1 : idx + 2;
+          moveTab(idx, target, { focusMoved: true });
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          selectTab((idx - 1 + tabs.length) % tabs.length, { focusTab: true });
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          selectTab((idx + 1) % tabs.length, { focusTab: true });
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          selectTab(0, { focusTab: true });
+        } else if (e.key === "End") {
+          e.preventDefault();
+          selectTab(tabs.length - 1, { focusTab: true });
+        } else if (e.key === "F2") {
+          e.preventDefault();
+          startTabRename(idx);
+        } else if (e.key === "Delete" && tabs.length > 1) {
+          e.preventDefault();
+          deleteTab(idx, { focusRemaining: true });
+        }
+      });
+
+      tabEl.addEventListener("keyup", (e) => e.stopPropagation());
+
+      tablist.appendChild(tabEl);
+      tabElements.push(tabEl);
+    });
+
+    const selectedEl = tabElements[selectedTabIndex];
+    if (selectedEl) {
+      scrollArea.setAttribute("aria-labelledby", selectedEl.id);
+      selectedEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (focusTabIndex !== null && tabElements[focusTabIndex]) {
+        tabElements[focusTabIndex].focus({ preventScroll: true });
+      }
+    }
+    refreshTabOverflowObserver();
+  }
 
   const addRawTokens = (rawTokens, { emit = true } = {}) => {
     const dedupe = getDeduplicateEnabled();
@@ -1101,7 +2902,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
         }
         continue;
       }
-      const created = createPill(item.tag, item.active, targetGroup);
+      const created = createPill({ ...item, group: targetGroup });
       if (dedupe) {
         existing.set(key, created);
       }
@@ -1141,13 +2942,13 @@ function createTagSelectorWidget(node, inputName, inputData) {
       return;
     }
     const val = quickInput.value;
-    if (!val.includes(",") && !val.includes("\n")) {
+    const splitAt = findLastTopLevelDelimiter(val);
+    if (splitAt === -1) {
       notifyValueChange();
       quickInput.scrollIntoView({ block: "nearest", inline: "nearest" });
       return;
     }
 
-    const splitAt = Math.max(val.lastIndexOf(","), val.lastIndexOf("\n"));
     const toCommit = val.slice(0, splitAt);
     const remainder = val.slice(splitAt + 1).replace(/^\s+/, "");
     quickInput.value = remainder;
@@ -1188,8 +2989,13 @@ function createTagSelectorWidget(node, inputName, inputData) {
       return;
     }
     if (next) {
+      closeGroupPopover({ restoreFocus: false });
       flushQuickInput();
-      rawEdit.value = formatCurrentRaw();
+      syncActiveTabFromUI();
+      const activeItems = tabs[selectedTabIndex]?.items ?? [];
+      const preserveGroups =
+        isPreserveGroupsEnabled() || activeItems.some((it) => (Number(it.group) || 0) > 0);
+      rawEdit.value = formatTabRawEditorText(activeItems, { preserveGroups });
       rawMode = true;
       scrollArea.style.display = "none";
       rawEdit.style.display = "block";
@@ -1201,6 +3007,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       try {
         quickInput.value = "";
         rebuildPillsFromText(rawEdit.value);
+        syncActiveTabFromUI();
       } finally {
         syncing = false;
       }
@@ -1212,6 +3019,438 @@ function createTagSelectorWidget(node, inputName, inputData) {
       quickInput.focus();
     }
   };
+
+  const closeColorPopover = ({ restoreFocus = false } = {}) => {
+    if (colorPopoverCleanup) {
+      colorPopoverCleanup({ restoreFocus });
+    }
+  };
+
+  const openColorPopover = ({ initialScope = "tab", targetTabIndex = null } = {}) => {
+    if (colorPopoverCleanup) {
+      closeColorPopover({ restoreFocus: true });
+      return;
+    }
+    closeContextMenu();
+    closeGroupPopover({ restoreFocus: false });
+
+    const tabIdx = Math.max(
+      0,
+      Math.min(targetTabIndex ?? selectedTabIndex, Math.max(0, tabs.length - 1)),
+    );
+    let scope = initialScope === "node" ? "node" : "tab";
+
+    const popover = document.createElement("div");
+    popover.className = "ts-color-popover";
+    popover.setAttribute("role", "dialog");
+    popover.setAttribute("aria-label", strings.customizeColorsTitle);
+
+    const supportsPopover =
+      typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
+    if (supportsPopover) {
+      popover.setAttribute("popover", "manual");
+    }
+
+    const header = document.createElement("div");
+    header.className = "ts-color-popover-header";
+
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = "Tag & Switch Colors";
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ts-color-popover-close";
+    closeBtn.textContent = "×";
+    closeBtn.title = "Close";
+    closeBtn.setAttribute("aria-label", "Close color settings");
+
+    header.appendChild(titleSpan);
+    header.appendChild(closeBtn);
+    popover.appendChild(header);
+
+    const scopeBar = document.createElement("div");
+    scopeBar.className = "ts-color-scope";
+    scopeBar.setAttribute("role", "group");
+    scopeBar.setAttribute("aria-label", "Color scope");
+
+    const tabScopeLabel = `Tab: ${tabs[tabIdx]?.name ?? DEFAULT_TAB_NAME}`;
+    const btnScopeTab = document.createElement("button");
+    btnScopeTab.type = "button";
+    btnScopeTab.className = "ts-color-scope-btn";
+    btnScopeTab.textContent = tabScopeLabel;
+    btnScopeTab.title = tabScopeLabel;
+
+    const btnScopeNode = document.createElement("button");
+    btnScopeNode.type = "button";
+    btnScopeNode.className = "ts-color-scope-btn";
+    btnScopeNode.textContent = "Node default";
+    btnScopeNode.title = "Default colors for tabs in this node without dedicated colors";
+
+    scopeBar.appendChild(btnScopeTab);
+    scopeBar.appendChild(btnScopeNode);
+    popover.appendChild(scopeBar);
+
+    const presetsRow = document.createElement("div");
+    presetsRow.className = "ts-color-presets";
+    presetsRow.setAttribute("role", "group");
+    presetsRow.setAttribute("aria-label", "Color presets");
+
+    const presetButtons = [];
+    const inputByKey = new Map();
+    const hexByKey = new Map();
+
+    const getEffectiveForScope = () => {
+      const globalColors = getGlobalColors();
+      const nodeColors = node?.properties?.ts_colors;
+      if (scope === "tab") {
+        return resolveEffectiveColors(nodeColors, globalColors, tabs[tabIdx]?.colors);
+      }
+      return resolveEffectiveColors(nodeColors, globalColors);
+    };
+
+    const btnReset = createToolbarButton("Reset tab", "Clear this tab's dedicated colors");
+    const btnPromote = createToolbarButton("Set as node default", "Apply these colors as node default");
+
+    const syncPopoverControls = () => {
+      btnScopeTab.setAttribute("aria-pressed", scope === "tab" ? "true" : "false");
+      btnScopeNode.setAttribute("aria-pressed", scope === "node" ? "true" : "false");
+
+      if (scope === "tab") {
+        btnReset.textContent = "Reset tab";
+        btnReset.title = "Clear this tab's dedicated colors";
+        btnPromote.textContent = "Set as node default";
+        btnPromote.title = "Use this tab's colors as the node default";
+      } else {
+        btnReset.textContent = "Reset to global";
+        btnReset.title = "Clear node color overrides";
+        btnPromote.textContent = "Save as global";
+        btnPromote.title = "Apply these colors to all Tag Selector nodes";
+      }
+
+      const effective = getEffectiveForScope();
+      for (const field of COLOR_FIELDS) {
+        const val = effective[field.key];
+        const inp = inputByKey.get(field.key);
+        const hexEl = hexByKey.get(field.key);
+        if (inp) {
+          inp.value = val;
+        }
+        if (hexEl) {
+          hexEl.textContent = val;
+        }
+      }
+      presetButtons.forEach(({ btn, preset }) => {
+        const matches =
+          effective.activeBg === preset.activeBg && effective.activeText === preset.activeText;
+        btn.setAttribute("aria-pressed", matches ? "true" : "false");
+      });
+    };
+
+    const updateScopedColors = (patch) => {
+      if (scope === "tab") {
+        const targetTab = tabs[tabIdx];
+        if (!targetTab) {
+          return;
+        }
+        const next = sanitizeNodeColors({ ...(targetTab.colors || {}), ...patch });
+        targetTab.colors = Object.keys(next).length > 0 ? next : null;
+        syncTabColorsToProperties();
+        applyActiveTabTheme();
+        renderTabBar();
+        syncPopoverControls();
+        node?.setDirtyCanvas?.(true, false);
+        return;
+      }
+
+      if (!node.properties || typeof node.properties !== "object") {
+        node.properties = {};
+      }
+      const next = sanitizeNodeColors({ ...(node.properties.ts_colors || {}), ...patch });
+      if (Object.keys(next).length > 0) {
+        node.properties.ts_colors = next;
+      } else {
+        delete node.properties.ts_colors;
+      }
+      applyNodeColors(root, next);
+      syncPopoverControls();
+      node?.setDirtyCanvas?.(true, false);
+    };
+
+    btnScopeTab.addEventListener("pointerdown", (e) => e.stopPropagation());
+    btnScopeTab.addEventListener("click", (e) => {
+      e.stopPropagation();
+      scope = "tab";
+      syncPopoverControls();
+    });
+
+    btnScopeNode.addEventListener("pointerdown", (e) => e.stopPropagation());
+    btnScopeNode.addEventListener("click", (e) => {
+      e.stopPropagation();
+      scope = "node";
+      syncPopoverControls();
+    });
+
+    for (const preset of THEME_PRESETS) {
+      const swatch = document.createElement("button");
+      swatch.type = "button";
+      swatch.className = "ts-color-preset-swatch";
+      swatch.title = preset.name;
+      swatch.setAttribute("aria-label", `${preset.name} preset`);
+      swatch.style.backgroundColor = preset.activeBg;
+      swatch.addEventListener("pointerdown", (e) => e.stopPropagation());
+      swatch.addEventListener("click", (e) => {
+        e.stopPropagation();
+        updateScopedColors({ activeBg: preset.activeBg, activeText: preset.activeText });
+      });
+      presetsRow.appendChild(swatch);
+      presetButtons.push({ btn: swatch, preset });
+    }
+
+    const randomBtn = document.createElement("button");
+    randomBtn.type = "button";
+    randomBtn.className = "ts-color-random-btn";
+    randomBtn.textContent = "🎲";
+    randomBtn.title = "Pick random color";
+    randomBtn.setAttribute("aria-label", "Pick random color");
+    randomBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    randomBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const current = getEffectiveForScope();
+      const picked = pickRandomTabColor(current.activeBg ? [current.activeBg] : []);
+      updateScopedColors(picked);
+    });
+    presetsRow.appendChild(randomBtn);
+
+    popover.appendChild(presetsRow);
+
+    const rowsEl = document.createElement("div");
+    rowsEl.className = "ts-color-rows";
+
+    for (const field of COLOR_FIELDS) {
+      const row = document.createElement("label");
+      row.className = "ts-color-row";
+
+      const labelText = document.createElement("span");
+      labelText.className = "ts-color-row-label";
+      labelText.textContent = field.label;
+
+      const control = document.createElement("span");
+      control.className = "ts-color-row-control";
+
+      const input = document.createElement("input");
+      input.type = "color";
+      input.className = "ts-color-input";
+      input.setAttribute("aria-label", field.label);
+
+      const hexSpan = document.createElement("span");
+      hexSpan.className = "ts-color-hex";
+
+      input.addEventListener("pointerdown", (e) => e.stopPropagation());
+      input.addEventListener("input", () => {
+        const hex = normalizeHexColor(input.value);
+        if (hex) {
+          updateScopedColors({ [field.key]: hex });
+        }
+      });
+      input.addEventListener("change", () => {
+        const hex = normalizeHexColor(input.value);
+        if (hex) {
+          updateScopedColors({ [field.key]: hex });
+        }
+      });
+
+      control.appendChild(input);
+      control.appendChild(hexSpan);
+      row.appendChild(labelText);
+      row.appendChild(control);
+      rowsEl.appendChild(row);
+
+      inputByKey.set(field.key, input);
+      hexByKey.set(field.key, hexSpan);
+    }
+    popover.appendChild(rowsEl);
+
+    const randomRow = document.createElement("label");
+    randomRow.className = "ts-color-checkbox-row";
+    const randomCheckbox = document.createElement("input");
+    randomCheckbox.type = "checkbox";
+    randomCheckbox.checked = getRandomTabColorEnabled();
+    randomCheckbox.addEventListener("pointerdown", (e) => e.stopPropagation());
+    randomCheckbox.addEventListener("change", () => {
+      setRandomTabColorEnabled(randomCheckbox.checked);
+    });
+    const randomLabelText = document.createElement("span");
+    randomLabelText.textContent = "Random color on new tabs";
+    randomRow.appendChild(randomCheckbox);
+    randomRow.appendChild(randomLabelText);
+    popover.appendChild(randomRow);
+
+    const popFooter = document.createElement("div");
+    popFooter.className = "ts-color-popover-footer";
+
+    btnReset.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (scope === "tab") {
+        if (tabs[tabIdx]) {
+          tabs[tabIdx].colors = null;
+        }
+        syncTabColorsToProperties();
+        applyActiveTabTheme();
+        renderTabBar();
+        syncPopoverControls();
+        node?.setDirtyCanvas?.(true, false);
+        return;
+      }
+      if (node?.properties) {
+        delete node.properties.ts_colors;
+      }
+      applyNodeColors(root, null);
+      syncPopoverControls();
+      node?.setDirtyCanvas?.(true, false);
+    });
+
+    btnPromote.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (scope === "tab") {
+        const effective = getEffectiveForScope();
+        if (!node.properties || typeof node.properties !== "object") {
+          node.properties = {};
+        }
+        node.properties.ts_colors = sanitizeNodeColors(effective);
+        if (tabs[tabIdx]) {
+          tabs[tabIdx].colors = null;
+        }
+        syncTabColorsToProperties();
+        applyNodeColors(root, node.properties.ts_colors);
+        applyActiveTabTheme();
+        renderTabBar();
+        syncPopoverControls();
+        node?.setDirtyCanvas?.(true, false);
+        return;
+      }
+      const effective = getEffectiveForScope();
+      setGlobalColors(effective);
+      if (node?.properties) {
+        delete node.properties.ts_colors;
+      }
+      applyNodeColors(root, null);
+      syncPopoverControls();
+      node?.setDirtyCanvas?.(true, false);
+    });
+
+    popFooter.appendChild(btnReset);
+    popFooter.appendChild(btnPromote);
+    popover.appendChild(popFooter);
+
+    syncPopoverControls();
+    document.body.appendChild(popover);
+
+    let usedNativePopover = false;
+    if (supportsPopover) {
+      try {
+        popover.showPopover();
+        usedNativePopover = true;
+      } catch {
+        usedNativePopover = false;
+      }
+    }
+    if (!usedNativePopover) {
+      popover.classList.add("ts-color-popover--open");
+    }
+
+    const anchorRect = btnColors.getBoundingClientRect();
+    const popRect = popover.getBoundingClientRect();
+    const left = Math.max(8, Math.min(anchorRect.right - popRect.width, window.innerWidth - popRect.width - 8));
+    let top = anchorRect.bottom + 6;
+    if (top + popRect.height > window.innerHeight - 8) {
+      top = Math.max(8, anchorRect.top - popRect.height - 6);
+    }
+    popover.style.left = `${left}px`;
+    popover.style.top = `${top}px`;
+
+    btnColors.setAttribute("aria-expanded", "true");
+
+    let closed = false;
+    const onOutsidePointer = (evt) => {
+      if (!popover.contains(evt.target) && !btnColors.contains(evt.target)) {
+        cleanup({ restoreFocus: false });
+      }
+    };
+    const onEscape = (evt) => {
+      if (evt.key === "Escape") {
+        evt.preventDefault();
+        evt.stopPropagation();
+        cleanup({ restoreFocus: true });
+      }
+    };
+
+    const cleanup = ({ restoreFocus = false } = {}) => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      window.removeEventListener("pointerdown", onOutsidePointer, true);
+      window.removeEventListener("keydown", onEscape, true);
+      if (usedNativePopover) {
+        try {
+          if (popover.matches(":popover-open")) {
+            popover.hidePopover();
+          }
+        } catch {
+          // Ignore
+        }
+      }
+      popover.classList.remove("ts-color-popover--open");
+      popover.remove();
+      btnColors.setAttribute("aria-expanded", "false");
+      colorPopoverCleanup = null;
+      if (restoreFocus) {
+        btnColors.focus({ preventScroll: true });
+      }
+    };
+
+    closeBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      cleanup({ restoreFocus: true });
+    });
+
+    window.addEventListener("pointerdown", onOutsidePointer, true);
+    window.addEventListener("keydown", onEscape, true);
+    colorPopoverCleanup = cleanup;
+  };
+
+  btnAddTab.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    addTab({ focusRename: true });
+  });
+
+  btnColors.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openColorPopover();
+  });
+
+  tablist.addEventListener(
+    "wheel",
+    (event) => {
+      if (event.ctrlKey) {
+        app?.canvas?.processMouseWheel?.(event);
+        return;
+      }
+      if (tablist.scrollWidth > tablist.clientWidth + 1) {
+        const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+        if (delta !== 0) {
+          tablist.scrollLeft += delta;
+          event.stopPropagation();
+          return;
+        }
+      }
+      app?.canvas?.processMouseWheel?.(event);
+    },
+    { passive: true },
+  );
 
   modeToggle.addEventListener("pointerdown", (e) => e.stopPropagation());
   modeToggle.addEventListener("click", (e) => {
@@ -1252,46 +3491,148 @@ function createTagSelectorWidget(node, inputName, inputData) {
   attachWheelZoomHandler(rawEdit);
   forwardMiddleMouseToCanvas(root);
 
-  const openContextMenu = (clientX, clientY) => {
+  const buildRootContextMenuEntries = () => {
+    const { hasActive, hasInactive, hasAny, allActive } = getStateFlags();
+    const outputMode = getTabOutputMode();
+    return [
+      {
+        label: strings.menuEnableAll,
+        disabled: rawMode || !hasInactive,
+        onClick: () => setAllPillsActive(true),
+      },
+      {
+        label: strings.menuDisableAll,
+        disabled: rawMode || !hasActive,
+        onClick: () => setAllPillsActive(false),
+      },
+      {
+        label: strings.menuRemoveInactive,
+        disabled: rawMode || !hasInactive,
+        onClick: removeInactivePills,
+      },
+      {
+        label: strings.menuCopyActive,
+        disabled: outputMode === "active_tab" ? !hasActive : allActive === 0,
+        onClick: copyActiveTags,
+      },
+      {
+        label: strings.menuClearAll,
+        disabled: !hasAny,
+        onClick: clearAllTags,
+      },
+      { separator: true },
+      {
+        label: strings.menuNewGroup,
+        disabled: rawMode,
+        onClick: createNewGroupPill,
+      },
+      {
+        label: strings.menuNewTab,
+        onClick: () => addTab({ focusRename: true }),
+      },
+      {
+        label: strings.menuOutputAllTabs,
+        checked: outputMode === "all_tabs",
+        onClick: () => setTabOutputMode("all_tabs"),
+      },
+      {
+        label: strings.menuOutputActiveTab,
+        checked: outputMode === "active_tab",
+        onClick: () => setTabOutputMode("active_tab"),
+      },
+      { separator: true },
+      {
+        label: strings.menuCustomizeColors,
+        onClick: () => openColorPopover(),
+      },
+      {
+        label: strings.menuRawMode,
+        checked: rawMode,
+        onClick: () => setRawMode(!rawMode),
+      },
+    ];
+  };
+
+  function openPillContextMenu(clientX, clientY, pill) {
     closeContextMenu();
-    const { hasActive, hasInactive, hasAny } = getStateFlags();
+    if (pill.isGroup) {
+      const subs = pill.subTags || [];
+      const hasInactiveSub = !pill.active || subs.some((s) => s.active === false);
+      const hasActiveSub = subs.some((s) => s.active !== false);
+      const cleanup = mountContextMenu(
+        clientX,
+        clientY,
+        [
+          {
+            label: strings.groupMenuEdit,
+            onClick: () => openGroupPopover(pill),
+          },
+          {
+            label: strings.groupMenuEnableAll,
+            disabled: !hasInactiveSub,
+            onClick: () => {
+              pill.active = true;
+              for (const s of subs) {
+                s.active = true;
+              }
+              applyPillVisualState(pill);
+              notifyValueChange();
+            },
+          },
+          {
+            label: strings.groupMenuDisableAll,
+            disabled: !hasActiveSub,
+            onClick: () => {
+              for (const s of subs) {
+                s.active = false;
+              }
+              applyPillVisualState(pill);
+              notifyValueChange();
+            },
+          },
+          {
+            label: strings.groupMenuUngroup,
+            disabled: subs.length === 0,
+            onClick: () => ungroupPill(pill),
+          },
+          { separator: true },
+          {
+            label: strings.groupMenuRemove,
+            onClick: () => removePill(pill),
+          },
+        ],
+        () => {
+          activeMenu = null;
+        },
+      );
+      activeMenu = { cleanup };
+      return;
+    }
 
     const cleanup = mountContextMenu(
       clientX,
       clientY,
       [
         {
-          label: strings.menuEnableAll,
-          disabled: rawMode || !hasInactive,
-          onClick: () => setAllPillsActive(true),
-        },
-        {
-          label: strings.menuDisableAll,
-          disabled: rawMode || !hasActive,
-          onClick: () => setAllPillsActive(false),
-        },
-        {
-          label: strings.menuRemoveInactive,
-          disabled: rawMode || !hasInactive,
-          onClick: removeInactivePills,
-        },
-        {
-          label: strings.menuCopyActive,
-          disabled: !hasActive,
-          onClick: copyActiveTags,
-        },
-        {
-          label: strings.menuClearAll,
-          disabled: !hasAny,
-          onClick: clearAllTags,
+          label: strings.menuConvertToGroup,
+          onClick: () => convertPillToGroup(pill),
         },
         { separator: true },
-        {
-          label: strings.menuRawMode,
-          checked: rawMode,
-          onClick: () => setRawMode(!rawMode),
-        },
+        ...buildRootContextMenuEntries(),
       ],
+      () => {
+        activeMenu = null;
+      },
+    );
+    activeMenu = { cleanup };
+  }
+
+  const openContextMenu = (clientX, clientY) => {
+    closeContextMenu();
+    const cleanup = mountContextMenu(
+      clientX,
+      clientY,
+      buildRootContextMenuEntries(),
       () => {
         activeMenu = null;
       },
@@ -1310,17 +3651,24 @@ function createTagSelectorWidget(node, inputName, inputData) {
     syncing = true;
     try {
       quickInput.value = "";
-      rebuildPillsFromText(raw);
-      const formatted = formatTagStates(
-        pills.map((p) => ({ tag: p.tag, active: p.active, group: p.group })),
-        {
-          includeInactive: true,
-          separator: ", ",
-          preserveGroups: isPreserveGroupsEnabled() || hasBlankLineGroups(raw),
-        },
-      );
-      rawEdit.value = formatted;
-      lastSerialized = formatted;
+      const preserveGroups = isPreserveGroupsEnabled() || hasBlankLineGroups(raw);
+      const dedupe = getDeduplicateEnabled();
+      const parsed = parseTabbedTags(raw, { preserveGroups, deduplicate: dedupe });
+      tabs = parsed.tabs.map((tab) => ({
+        id: nextTabId(),
+        name: sanitizeTabName(tab.name, DEFAULT_TAB_NAME),
+        items: tab.items || [],
+        colors: null,
+      }));
+      if (tabs.length === 0) {
+        tabs = [{ id: nextTabId(), name: DEFAULT_TAB_NAME, items: [], colors: null }];
+      }
+      selectedTabIndex = Math.max(0, Math.min(parsed.activeIndex || 0, tabs.length - 1));
+      hydrateTabColorsFromProperties();
+      applyActiveTabTheme();
+      loadTabIntoUI(selectedTabIndex);
+      renderTabBar();
+      lastSerialized = formatCurrentRaw();
     } finally {
       syncing = false;
     }
@@ -1338,16 +3686,44 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
   widget.serializeValue = () => formatCurrentRaw();
 
+  applyNodeColors(root, node?.properties?.ts_colors);
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => hookOutputModeWidget());
+  }
+
+  if (node && !node._tsConfigureHooked) {
+    node._tsConfigureHooked = true;
+    const origOnConfigure = typeof node.onConfigure === "function" ? node.onConfigure.bind(node) : null;
+    node.onConfigure = function (info) {
+      const res = origOnConfigure ? origOnConfigure(info) : undefined;
+      applyNodeColors(root, node?.properties?.ts_colors);
+      hydrateTabColorsFromProperties();
+      applyActiveTabTheme();
+      renderTabBar();
+      hookOutputModeWidget();
+      updateFooterAndInput();
+      return res;
+    };
+  }
+
   const resizeObserver = typeof ResizeObserver === "function"
-    ? new ResizeObserver(() => updateFooterAndInput())
+    ? new ResizeObserver(() => {
+      updateFooterAndInput();
+      refreshTabOverflowObserver();
+    })
     : null;
   resizeObserver?.observe(root);
 
   const baseOnRemove = typeof widget.onRemove === "function" ? widget.onRemove.bind(widget) : null;
   widget.onRemove = () => {
     closeContextMenu();
+    closeColorPopover({ restoreFocus: false });
+    closeGroupPopover({ restoreFocus: false });
     if (activeDrag) {
       activeDrag({ cancelled: true });
+    }
+    if (activeTabDrag) {
+      activeTabDrag({ cancelled: true });
     }
     if (liveTimer) {
       clearTimeout(liveTimer);
@@ -1357,6 +3733,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       clearTimeout(copyFeedbackTimer);
       copyFeedbackTimer = null;
     }
+    tabOverflowObserver?.disconnect();
     resizeObserver?.disconnect();
     baseOnRemove?.();
   };
@@ -1365,6 +3742,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
   if (initialDefault) {
     setValue(initialDefault);
   } else {
+    hydrateTabColorsFromProperties();
+    applyActiveTabTheme();
+    renderTabBar();
     updateFooterAndInput();
   }
 
@@ -1377,6 +3757,32 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
 app.registerExtension({
   name: "ComfyUI.TagSelector",
+
+  settings: [
+    ...COLOR_FIELDS.map((field) => ({
+      id: field.settingId,
+      name: field.label,
+      type: createColorSettingRenderer(field.defaultValue, (hex) => applyGlobalColor(field.key, hex)),
+      defaultValue: field.defaultValue,
+      tooltip: field.tooltip,
+      category: ["Tag Selector", "Appearance", field.label],
+      onChange: (value) => applyGlobalColor(field.key, value),
+    })),
+    {
+      id: RANDOM_TAB_COLOR_SETTING_ID,
+      name: "Random color on new tabs",
+      type: "boolean",
+      defaultValue: false,
+      tooltip: "Automatically assign a distinct high-contrast switch color whenever a new tag tab is created.",
+      category: ["Tag Selector", "Appearance", "Random color on new tabs"],
+    },
+  ],
+
+  setup() {
+    for (const field of COLOR_FIELDS) {
+      applyGlobalColor(field.key, getSettingValue(field.settingId));
+    }
+  },
 
   getCustomWidgets() {
     return {

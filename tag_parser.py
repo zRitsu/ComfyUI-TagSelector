@@ -6,6 +6,24 @@ import re
 from typing import Iterable
 
 INACTIVE_TAG_PREFIX = "~"
+DEFAULT_TAB_NAME = "Tags"
+TAB_HEADER_RE = re.compile(r"^\s*<<<TAB(\*?):(.*)>>>\s*$")
+
+
+def sanitize_tab_name(name: str, fallback: str = DEFAULT_TAB_NAME) -> str:
+    """Sanitize a tab name for safe header serialization."""
+    cleaned = str(name or "").replace("\r", " ").replace("\n", " ")
+    cleaned = cleaned.replace("<<<", "").replace(">>>", "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or fallback
+
+
+def has_tab_sections(text: str) -> bool:
+    """Return True if any line in ``text`` is a serialized tab header."""
+    for line in str(text or "").splitlines():
+        if TAB_HEADER_RE.match(line):
+            return True
+    return False
 
 
 def normalize_tag_key(tag: str) -> str:
@@ -19,6 +37,49 @@ def strip_tag_token(token: str) -> tuple[str, bool]:
     if raw.startswith(INACTIVE_TAG_PREFIX):
         return raw.lstrip(INACTIVE_TAG_PREFIX).strip(), False
     return raw, True
+
+
+def sanitize_group_name(name: str) -> str:
+    """Sanitize an optional tag group name for safe serialization."""
+    cleaned = str(name or "").replace("\r", " ").replace("\n", " ")
+    cleaned = cleaned.replace("<<", "").replace(">>", "").replace("::", " ").replace(",", " ")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _paired_double_angle_indices(text: str) -> tuple[dict[int, int], dict[int, int]]:
+    """Return (opener_to_closer, closer_to_opener) index maps for balanced unescaped '<<' and '>>'."""
+    stack: list[int] = []
+    openers: dict[int, int] = {}
+    closers: dict[int, int] = {}
+    escaped = False
+    idx = 0
+    length = len(text)
+
+    while idx < length:
+        ch = text[idx]
+        if escaped:
+            escaped = False
+            idx += 1
+            continue
+        if ch == "\\":
+            escaped = True
+            idx += 1
+            continue
+        if text[idx : idx + 2] == "<<":
+            stack.append(idx)
+            idx += 2
+            continue
+        if text[idx : idx + 2] == ">>":
+            if stack:
+                opener = stack.pop()
+                openers[opener] = idx
+                closers[idx] = opener
+            idx += 2
+            continue
+        idx += 1
+
+    return openers, closers
 
 
 def _paired_bracket_indices(text: str) -> set[int]:
@@ -52,25 +113,41 @@ def _paired_bracket_indices(text: str) -> set[int]:
 
 
 def split_top_level_commas(text: str) -> list[str]:
-    """Split ``text`` on commas outside balanced unescaped ``(...)`` and ``[...]``."""
+    """Split ``text`` on commas outside balanced unescaped ``(...)``, ``[...]``, and ``<<...>>``."""
     raw = str(text or "")
     if not raw.strip():
         return []
 
     paired = _paired_bracket_indices(raw)
+    angle_openers, angle_closers = _paired_double_angle_indices(raw)
     parts: list[str] = []
     buf: list[str] = []
     depth = 0
     escaped = False
+    idx = 0
+    length = len(raw)
 
-    for idx, ch in enumerate(raw):
+    while idx < length:
+        ch = raw[idx]
         if escaped:
             buf.append(ch)
             escaped = False
+            idx += 1
             continue
         if ch == "\\":
             buf.append(ch)
             escaped = True
+            idx += 1
+            continue
+        if idx in angle_openers:
+            depth += 1
+            buf.append("<<")
+            idx += 2
+            continue
+        if idx in angle_closers:
+            depth = max(0, depth - 1)
+            buf.append(">>")
+            idx += 2
             continue
         if idx in paired:
             if ch in ("(", "["):
@@ -78,19 +155,164 @@ def split_top_level_commas(text: str) -> list[str]:
             elif ch in (")", "]"):
                 depth = max(0, depth - 1)
             buf.append(ch)
+            idx += 1
             continue
         if ch == "," and depth == 0:
             item = "".join(buf).strip()
             if item:
                 parts.append(item)
             buf.clear()
+            idx += 1
             continue
         buf.append(ch)
+        idx += 1
 
     tail = "".join(buf).strip()
     if tail:
         parts.append(tail)
     return parts
+
+
+def _find_group_name_separator(inner: str) -> int:
+    """Return index of '::' at top level before any top-level comma, or -1."""
+    paired = _paired_bracket_indices(inner)
+    angle_openers, angle_closers = _paired_double_angle_indices(inner)
+    depth = 0
+    escaped = False
+    idx = 0
+    length = len(inner)
+
+    while idx < length:
+        ch = inner[idx]
+        if escaped:
+            escaped = False
+            idx += 1
+            continue
+        if ch == "\\":
+            escaped = True
+            idx += 1
+            continue
+        if idx in angle_openers:
+            depth += 1
+            idx += 2
+            continue
+        if idx in angle_closers:
+            depth = max(0, depth - 1)
+            idx += 2
+            continue
+        if idx in paired:
+            if ch in ("(", "["):
+                depth += 1
+            elif ch in (")", "]"):
+                depth = max(0, depth - 1)
+            idx += 1
+            continue
+        if depth == 0:
+            if ch == ",":
+                return -1
+            if inner[idx : idx + 2] == "::":
+                return idx
+        idx += 1
+    return -1
+
+
+def parse_group_token(clean_tag: str, *, deduplicate: bool = True) -> dict | None:
+    """Parse a balanced '<<...>>' group token into {'name': str, 'tags': [{'tag': str, 'active': bool}]}, or None."""
+    raw = str(clean_tag or "").strip()
+    if not (raw.startswith("<<") and raw.endswith(">>")):
+        return None
+    openers, _ = _paired_double_angle_indices(raw)
+    if openers.get(0) != len(raw) - 2:
+        return None
+
+    inner = raw[2:-2].strip()
+    if not inner:
+        return None
+
+    name = ""
+    body = inner
+    sep_idx = _find_group_name_separator(inner)
+    if sep_idx != -1:
+        candidate = inner[:sep_idx].strip()
+        rest = inner[sep_idx + 2 :].strip()
+        if (
+            candidate
+            and "<" not in candidate
+            and ">" not in candidate
+            and not re.fullmatch(r"-?\d+(?:\.\d+)?", candidate)
+            and rest
+        ):
+            name = sanitize_group_name(candidate)
+            body = rest
+
+    sub_tags: list[dict] = []
+    seen: set[str] = set()
+    for part in split_top_level_commas(body):
+        sub_clean, sub_active = strip_tag_token(part)
+        if not sub_clean:
+            continue
+        if deduplicate:
+            key = normalize_tag_key(sub_clean)
+            if key in seen:
+                continue
+            seen.add(key)
+        sub_tags.append({"tag": sub_clean, "active": bool(sub_active)})
+
+    if not sub_tags:
+        return None
+    return {"name": name, "tags": sub_tags}
+
+
+def format_group_token(name: str, sub_tags, *, active: bool = True) -> str:
+    """Format a tag group back to '<<tag1, ~tag2>>' or '<<Name:: tag1, ~tag2>>' (with leading '~' if inactive)."""
+    tokens: list[str] = []
+    for sub in sub_tags or []:
+        tag = str(sub.get("tag") or "").strip()
+        if not tag:
+            continue
+        if sub.get("active", True):
+            tokens.append(tag)
+        else:
+            tokens.append(f"{INACTIVE_TAG_PREFIX}{tag}")
+    if not tokens:
+        return ""
+    body = ", ".join(tokens)
+    clean_name = sanitize_group_name(name)
+    if clean_name:
+        body = f"{clean_name}:: {body}"
+    wrapped = f"<<{body}>>"
+    return wrapped if active else f"{INACTIVE_TAG_PREFIX}{wrapped}"
+
+
+def expand_tag_items(items) -> list[dict]:
+    """Expand any group items into flat [{'tag': str, 'active': bool, 'group': int}] entries."""
+    expanded: list[dict] = []
+    for item in items or []:
+        g_idx = int(item.get("group", 0) or 0)
+        if item.get("is_group"):
+            outer_active = bool(item.get("active", True))
+            for sub in item.get("tags", []):
+                tag = str(sub.get("tag") or "").strip()
+                if not tag:
+                    continue
+                expanded.append(
+                    {
+                        "tag": tag,
+                        "active": outer_active and bool(sub.get("active", True)),
+                        "group": g_idx,
+                    }
+                )
+        else:
+            tag = str(item.get("tag") or "").strip()
+            if tag:
+                expanded.append(
+                    {
+                        "tag": tag,
+                        "active": bool(item.get("active", True)),
+                        "group": g_idx,
+                    }
+                )
+    return expanded
 
 
 def _parse_block_tokens(block: str) -> list[tuple[str, bool]]:
@@ -117,9 +339,31 @@ def parse_tag_states(
     out: list[dict] = []
     seen: set[str] = set()
 
-    def _add_item(clean: str, active: bool, group: int) -> None:
-        if not clean:
+    def _add_item(clean: str, active: bool, group: int, group_meta: dict | None = None) -> None:
+        if not clean and not group_meta:
             return
+        parsed_group = group_meta if group_meta is not None else parse_group_token(clean, deduplicate=deduplicate)
+        if parsed_group is not None:
+            canonical = format_group_token(parsed_group["name"], parsed_group["tags"], active=True)
+            if not canonical:
+                return
+            if deduplicate:
+                key = normalize_tag_key(canonical)
+                if key in seen:
+                    return
+                seen.add(key)
+            out.append(
+                {
+                    "tag": canonical,
+                    "active": bool(active),
+                    "group": int(group),
+                    "is_group": True,
+                    "name": parsed_group["name"],
+                    "tags": parsed_group["tags"],
+                }
+            )
+            return
+
         if deduplicate:
             key = normalize_tag_key(clean)
             if key in seen:
@@ -144,6 +388,29 @@ def parse_tag_states(
     raw_entries: Iterable = value if isinstance(value, (list, tuple, set)) else [value]
     for entry in raw_entries:
         if isinstance(entry, dict):
+            if entry.get("is_group") and isinstance(entry.get("tags"), list):
+                sub_tags = []
+                sub_seen: set[str] = set()
+                for sub in entry["tags"]:
+                    sub_clean, sub_tok_active = strip_tag_token(sub.get("tag") or sub.get("name") or "")
+                    if not sub_clean:
+                        continue
+                    if deduplicate:
+                        skey = normalize_tag_key(sub_clean)
+                        if skey in sub_seen:
+                            continue
+                        sub_seen.add(skey)
+                    sub_active = bool(sub.get("active", sub_tok_active)) and sub_tok_active
+                    sub_tags.append({"tag": sub_clean, "active": sub_active})
+                if sub_tags:
+                    group = int(entry.get("group", 0) or 0) if preserve_groups else 0
+                    _add_item(
+                        "",
+                        bool(entry.get("active", True)),
+                        group,
+                        {"name": sanitize_group_name(entry.get("name", "")), "tags": sub_tags},
+                    )
+                continue
             clean, tok_active = strip_tag_token(entry.get("tag") or entry.get("name") or "")
             active = bool(entry.get("active", tok_active)) and tok_active
             group = int(entry.get("group", 0) or 0) if preserve_groups else 0
@@ -177,38 +444,152 @@ def format_tag_states(
 
     sep = ", " if separator is None else str(separator)
 
+    def _item_tokens(item: dict) -> list[str]:
+        if item.get("is_group"):
+            if include_inactive:
+                tok = format_group_token(
+                    item.get("name", ""),
+                    item.get("tags", []),
+                    active=bool(item.get("active", True)),
+                )
+                return [tok] if tok else []
+            if not item.get("active", True):
+                return []
+            return [
+                str(sub.get("tag") or "").strip()
+                for sub in item.get("tags", [])
+                if str(sub.get("tag") or "").strip() and sub.get("active", True)
+            ]
+
+        tag = str(item.get("tag") or "").strip()
+        if not tag:
+            return []
+        if item.get("active", True):
+            return [tag]
+        if include_inactive:
+            return [f"{INACTIVE_TAG_PREFIX}{tag}"]
+        return []
+
     if not preserve_groups:
         tokens: list[str] = []
         for item in items:
-            tag = str(item.get("tag") or "").strip()
-            if not tag:
-                continue
-            if item.get("active", True):
-                tokens.append(tag)
-            elif include_inactive:
-                tokens.append(f"{INACTIVE_TAG_PREFIX}{tag}")
+            tokens.extend(_item_tokens(item))
         return sep.join(tokens)
 
     groups: dict[int, list[str]] = {}
     order: list[int] = []
     for item in items:
-        tag = str(item.get("tag") or "").strip()
-        if not tag:
-            continue
-        if item.get("active", True):
-            token = tag
-        elif include_inactive:
-            token = f"{INACTIVE_TAG_PREFIX}{tag}"
-        else:
+        item_toks = _item_tokens(item)
+        if not item_toks:
             continue
         g_idx = int(item.get("group", 0) or 0)
         if g_idx not in groups:
             groups[g_idx] = []
             order.append(g_idx)
-        groups[g_idx].append(token)
+        groups[g_idx].extend(item_toks)
 
     blocks = [sep.join(groups[g_idx]) for g_idx in order if groups[g_idx]]
     return "\n\n".join(blocks)
+
+
+def parse_tabbed_tags(
+    value,
+    *,
+    preserve_groups: bool = False,
+    deduplicate: bool = True,
+) -> dict:
+    """Parse plain or <<<TAB:name>>>-sectioned tags into {'tabs': [...], 'active_index': int}."""
+    if not value:
+        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": []}], "active_index": 0}
+
+    if not isinstance(value, str) or not has_tab_sections(value):
+        items = parse_tag_states(
+            value,
+            preserve_groups=preserve_groups,
+            deduplicate=deduplicate,
+        )
+        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": items}], "active_index": 0}
+
+    sections: list[dict] = []
+    leading_lines: list[str] = []
+    current: dict | None = None
+    active_index: int | None = None
+
+    for line in value.splitlines():
+        match = TAB_HEADER_RE.match(line)
+        if match:
+            if current is None and any(ln.strip() for ln in leading_lines):
+                sections.append({"name": DEFAULT_TAB_NAME, "lines": leading_lines})
+                leading_lines = []
+            tab_num = len(sections) + 1
+            tab_name = sanitize_tab_name(match.group(2), f"Tab {tab_num}")
+            current = {"name": tab_name, "lines": []}
+            sections.append(current)
+            if match.group(1) == "*" and active_index is None:
+                active_index = len(sections) - 1
+        elif current is None:
+            leading_lines.append(line)
+        else:
+            current["lines"].append(line)
+
+    if not sections:
+        items = parse_tag_states(
+            value,
+            preserve_groups=preserve_groups,
+            deduplicate=deduplicate,
+        )
+        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": items}], "active_index": 0}
+
+    tabs = [
+        {
+            "name": sec["name"],
+            "items": parse_tag_states(
+                "\n".join(sec["lines"]),
+                preserve_groups=preserve_groups,
+                deduplicate=deduplicate,
+            ),
+        }
+        for sec in sections
+    ]
+    resolved_active = 0 if active_index is None else max(0, min(active_index, len(tabs) - 1))
+    return {"tabs": tabs, "active_index": resolved_active}
+
+
+def format_tabbed_tags(
+    tabs,
+    *,
+    active_index: int = 0,
+    include_inactive: bool = True,
+    separator: str = ", ",
+    preserve_groups: bool = False,
+) -> str:
+    """Format tabbed tag items into serialized text, preserving backward compatibility for single default tab."""
+    if not tabs:
+        return ""
+
+    clamped_active = max(0, min(int(active_index or 0), len(tabs) - 1))
+    if len(tabs) == 1 and sanitize_tab_name(tabs[0].get("name", "")) == DEFAULT_TAB_NAME:
+        return format_tag_states(
+            tabs[0].get("items", []),
+            include_inactive=include_inactive,
+            separator=separator,
+            preserve_groups=preserve_groups,
+        )
+
+    lines: list[str] = []
+    for idx, tab in enumerate(tabs):
+        name = sanitize_tab_name(tab.get("name", ""), f"Tab {idx + 1}")
+        marker = "*" if idx == clamped_active else ""
+        lines.append(f"<<<TAB{marker}:{name}>>>")
+        body = format_tag_states(
+            tab.get("items", []),
+            include_inactive=include_inactive,
+            separator=separator,
+            preserve_groups=preserve_groups,
+        )
+        if body:
+            lines.append(body)
+    return "\n".join(lines)
 
 
 def process_tag_selector(
@@ -219,14 +600,31 @@ def process_tag_selector(
     separator: str = ", ",
     preserve_groups: bool = False,
     deduplicate: bool = True,
+    tab_output_mode: str = "all_tabs",
 ) -> tuple[str, str, str]:
     """Process tag selector raw text and optional prefix/suffix into (active, inactive, raw)."""
     sep = ", " if separator is None else str(separator)
-    tag_items = parse_tag_states(
+    parsed_tabs = parse_tabbed_tags(
         tags or "",
         preserve_groups=preserve_groups,
         deduplicate=deduplicate,
     )
+    selected_tabs = (
+        [parsed_tabs["tabs"][parsed_tabs["active_index"]]]
+        if tab_output_mode == "active_tab"
+        else parsed_tabs["tabs"]
+    )
+
+    tag_items: list[dict] = []
+    seen_tags: set[str] = set()
+    for tab_idx, tab in enumerate(selected_tabs):
+        for item in expand_tag_items(tab.get("items", [])):
+            key = normalize_tag_key(item["tag"])
+            if deduplicate and key in seen_tags:
+                continue
+            seen_tags.add(key)
+            group = tab_idx * 10000 + int(item.get("group", 0) or 0) if preserve_groups else 0
+            tag_items.append({"tag": item["tag"], "active": bool(item.get("active", True)), "group": group})
 
     combined_active: list[dict] = []
     seen_active: set[str] = set()
