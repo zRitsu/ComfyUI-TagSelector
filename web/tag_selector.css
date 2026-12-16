@@ -19,7 +19,11 @@
   box-sizing: border-box;
   width: 100%;
   height: 100%;
-  min-height: 0;
+  min-width: 0;
+  min-height: var(--comfy-widget-min-height, 160px);
+  max-height: 100%;
+  overflow: hidden;
+  contain: layout size;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: var(--ts-text);
   position: relative;
@@ -36,8 +40,10 @@
 
 .ts-main-row {
   display: flex;
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
   gap: 4px;
   align-items: stretch;
 }
@@ -49,8 +55,10 @@
 }
 
 .ts-scroll-area {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 1px 2px 2px 1px;
@@ -90,7 +98,8 @@
   align-items: center;
   gap: 5px 6px;
   padding: 2px;
-  min-height: 100%;
+  width: 100%;
+  min-width: 0;
   box-sizing: border-box;
 }
 
@@ -107,6 +116,7 @@
   font-size: 11px;
   line-height: 1.35;
   box-sizing: border-box;
+  min-width: 0;
   max-width: 100%;
   scroll-margin: 8px;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
@@ -154,7 +164,8 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 240px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ts-pill-editor {

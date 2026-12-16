@@ -9,7 +9,7 @@ import {
 
 const STYLESHEET_ID = "comfyui-tag-selector-styles";
 const CSS_URL = new URL("./tag_selector.css", import.meta.url).href;
-const MIN_WIDGET_HEIGHT = 150;
+const MIN_WIDGET_HEIGHT = 160;
 const DRAG_THRESHOLD_PX = 5;
 
 function ensureStylesheet() {
@@ -237,6 +237,8 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
   const root = document.createElement("div");
   root.className = "ts-widget-root";
+  root.dataset.captureWheel = "true";
+  root.style.setProperty("--comfy-widget-min-height", `${MIN_WIDGET_HEIGHT}px`);
 
   const mainRow = document.createElement("div");
   mainRow.className = "ts-main-row";
@@ -425,9 +427,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
     quickInput.placeholder = pills.length === 0 ? strings.placeholderEmpty : strings.placeholderMore;
     const textForMeasure = quickInput.value || quickInput.placeholder;
-    const availW = Math.max(120, (scrollArea.clientWidth || 240) - 18);
+    const availW = Math.max(56, (scrollArea.clientWidth || 240) - 16);
     const measured = Math.ceil(measureTextWidth(textForMeasure, quickInput)) + 20;
-    const minW = quickInput.value ? 58 : pills.length === 0 ? Math.min(availW, Math.max(120, measured)) : 56;
+    const minW = quickInput.value ? 58 : pills.length === 0 ? Math.min(availW, Math.max(100, measured)) : 56;
     const width = Math.max(minW, Math.min(availW, measured));
     quickInput.style.width = `${width}px`;
   };
@@ -1368,8 +1370,8 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
   return {
     widget,
-    minWidth: 320,
-    minHeight: 155,
+    minWidth: 340,
+    minHeight: 165,
   };
 }
 
