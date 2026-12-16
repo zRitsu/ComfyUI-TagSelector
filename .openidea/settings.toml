@@ -1,0 +1,2 @@
+[languages.python]
+interpreter = "H:/ComfyUI_windows_portable/ComfyUI/custom_nodes/ComfyUI-TagSelector/.venv/Scripts/python.exe"

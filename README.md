@@ -1,0 +1,103 @@
+# ComfyUI-TagSelector
+
+An interactive, pill-based tag selector custom node pack for **ComfyUI**. Type comma-separated tags directly into the widget, toggle individual tags on or off with a single click (`~disabled`), rename tags inline, reorder them via drag-and-drop or keyboard shortcuts, and optionally encode directly with CLIP.
+
+## Features
+
+- **Interactive Pill UI**: Active tags render as blue pills; disabled tags render in dark grey and are serialized with a `~` prefix so your selection is preserved across saves without deleting tags.
+- **Inline Entry & Paste**: Type into `+ add tag…` and press `,` or `Enter` to turn text into pills—or paste a full comma/newline-separated tag list at once.
+- **Single-Click Toggle & Inline Rename**: Click any pill to toggle it active/inactive, or double-click (or press `F2`) to edit the tag text inline without changing its active state.
+- **Drag-and-Drop & Keyboard Reordering**: Drag pills into any position with a live insertion marker and smooth animation, or use `Alt + ←` / `Alt + →` while focused.
+- **Quick-Action Footer Bar**: Built-in **All**, **None**, **Copy**, and **Clear** buttons plus live active/total tag counts.
+- **Raw Text Mode (`✎`)**: Switch seamlessly between pill view and a plain-text editor at any time.
+- **Negative Prompt Routing**: Disabled (`~`) tags are output separately via `inactive_tags` (with the `~` prefix stripped), making it easy to feed temporarily disabled tags into a negative prompt if desired.
+- **ComfyUI-Safe Parsing**: Correctly splits only top-level commas, preserving weighted expressions like `(red eyes, glowing:1.2)` and `[scarf, belt:0.5]`, escaped parentheses like `character \(series\)`, and emoticons like `:)` or `:(`.
+- **Zero Python Dependencies**: Pure Python standard library backend + vanilla ES modules frontend.
+
+## Installation
+
+1. Clone this repository into your `ComfyUI/custom_nodes` directory:
+
+   ```bash
+   cd ComfyUI/custom_nodes
+   git clone https://github.com/zRitsu/ComfyUI-TagSelector.git
+   ```
+
+2. Restart ComfyUI (and hard-refresh the browser with `Ctrl + Shift + R` if upgrading).
+
+No extra `pip` packages are required.
+
+## Included Nodes
+
+Both nodes appear under the **`Tag Selector`** category in the node menu.
+
+### 1. `Tag Selector` (`TagSelector`)
+
+Interactive pill-based tag editor with string outputs for flexible prompt pipelines.
+
+| Input | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `tags` | `STRING` | Yes | Interactive pill-based tag selector widget (also supports raw text mode). |
+| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
+| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
+| `separator` | `STRING` | No *(advanced)* | Separator used to join output tags (default: `", "`). |
+| `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups in the output (default: `False`). |
+| `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
+
+| Output | Type | Description |
+| :--- | :--- | :--- |
+| `active_tags` | `STRING` | Enabled tags only (excluding `~`-prefixed tags), combined with `prefix` and `suffix`. |
+| `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
+| `all_tags_raw` | `STRING` | Full raw tag string preserving `~` markers (and `\n\n` groups when `preserve_groups` is enabled). |
+
+### 2. `Tag Selector (CLIP Encode)` (`TagSelectorCLIPTextEncode`)
+
+Encodes `active_tags` directly into ComfyUI `CONDITIONING` using the connected `CLIP` model.
+
+| Input | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `clip` | `CLIP` | Yes | CLIP model used to tokenize and encode `active_tags`. |
+| `tags` | `STRING` | Yes | Interactive pill-based tag selector widget. |
+| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
+| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
+| `separator` | `STRING` | No *(advanced)* | Separator used to join tags before encoding (default: `", "`). |
+| `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups (default: `False`). |
+| `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
+
+| Output | Type | Description |
+| :--- | :--- | :--- |
+| `CONDITIONING` | `CONDITIONING` | CLIP conditioning encoded from `active_tags`. |
+| `active_tags` | `STRING` | Enabled tags only, combined with `prefix` and `suffix`. |
+| `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
+
+## Controls & Shortcuts
+
+| Action | Control |
+| :--- | :--- |
+| **Add tag(s)** | Type in `+ add tag…` and press `,`, `Enter`, or paste comma/newline-separated text |
+| **Toggle active / disabled (`~`)** | Single-click a pill (or press `Space` / `Enter` on a focused pill) |
+| **Rename tag inline** | Double-click a pill (or press `F2` on a focused pill); `Enter` saves, `Esc` cancels |
+| **Reorder pills** | Drag and drop a pill, or press `Alt + ←` / `Alt + →` on a focused pill |
+| **Remove tag** | Click `×` on a pill, press `Delete` / `Backspace` on a focused pill, or press `Backspace` in an empty input |
+| **Quick actions** | Footer buttons: **All**, **None**, **Copy**, **Clear** |
+| **Raw text mode** | Click `✎` in the top-right corner |
+| **Context menu** | Right-click anywhere inside the widget (*Enable all*, *Disable all*, *Remove disabled*, *Copy active*, *Clear all*, *Raw text mode*) |
+
+## Tag Syntax & Parsing Behavior
+
+- **Disabled tags (`~`)**: Any tag prefixed with `~` (e.g., `~horns`) is kept visible as a grey pill and preserved in `all_tags_raw`, excluded from `active_tags`, and emitted without `~` in `inactive_tags`.
+- **Weights & brackets**: Commas inside balanced unescaped `(...)` and `[...]`—such as `(red eyes, glowing:1.2)` or `[scarf, belt:0.5]`—are treated as part of a single tag.
+- **Escaped delimiters & emoticons**: Escaped parentheses (`character \(series\)`) and stray emoticons (`:)`, `:(`) do not break tag splitting.
+- **Deduplication**: Enabled by default (`deduplicate = True`), matching tags case- and underscore-insensitively (`yellow_eyes` matches `YELLOW EYES`) while preserving the first occurrence.
+
+## Development & Tests
+
+Run the Python unit test suite from the repository root:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+## License
+
+MIT
