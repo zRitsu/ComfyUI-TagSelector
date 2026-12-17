@@ -1,6 +1,7 @@
 import { app } from "../../scripts/app.js";
 import {
   DEFAULT_TAB_NAME,
+  buildGroupItemFromText,
   expandTagItems,
   findLastTopLevelDelimiter,
   formatGroupToken,
@@ -149,6 +150,8 @@ const STRINGS = {
   btnDisableAllTitle: "Disable all tags (~) in current tab",
   btnCopyActive: "Copy",
   btnCopyActiveTitle: "Copy active tags",
+  btnPasteGroup: "Paste Grp",
+  btnPasteGroupTitle: "Paste clipboard tags as a new tag group",
   btnClearAll: "Clear",
   btnClearAllTitle: "Clear tags in current tab",
   menuEnableAll: "Enable all tags",
@@ -158,6 +161,7 @@ const STRINGS = {
   menuClearAll: "Clear current tab",
   menuNewTab: "New tab",
   menuNewGroup: "New tag group",
+  menuPasteGroup: "Paste as tag group",
   menuConvertToGroup: "Convert to tag group",
   groupMenuEdit: "Edit tags in group…",
   groupMenuEnableAll: "Enable all in group",
@@ -468,6 +472,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   const btnEnableAll = createToolbarButton(strings.btnEnableAll, strings.btnEnableAllTitle);
   const btnDisableAll = createToolbarButton(strings.btnDisableAll, strings.btnDisableAllTitle);
   const btnCopyActive = createToolbarButton(strings.btnCopyActive, strings.btnCopyActiveTitle);
+  const btnPasteGroup = createToolbarButton(strings.btnPasteGroup, strings.btnPasteGroupTitle);
   const btnClearAll = createToolbarButton(
     strings.btnClearAll,
     strings.btnClearAllTitle,
@@ -477,6 +482,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   footerActions.appendChild(btnEnableAll);
   footerActions.appendChild(btnDisableAll);
   footerActions.appendChild(btnCopyActive);
+  footerActions.appendChild(btnPasteGroup);
   footerActions.appendChild(btnClearAll);
 
   footer.appendChild(countsLabel);
@@ -503,6 +509,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   let activeTabDrag = null;
   let liveTimer = null;
   let copyFeedbackTimer = null;
+  let pasteFeedbackTimer = null;
   let tabOverflowObserver = null;
   let colorPopoverCleanup = null;
   let groupPopoverCleanup = null;
@@ -1641,8 +1648,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
     footerLeft.className = "ts-group-popover-footer-left";
     const btnGroupAll = createToolbarButton("All", "Enable all tags in group");
     const btnGroupNone = createToolbarButton("None", "Disable all tags in group");
+    const btnGroupPaste = createToolbarButton("Paste", "Paste clipboard tags into this group");
     footerLeft.appendChild(btnGroupAll);
     footerLeft.appendChild(btnGroupNone);
+    footerLeft.appendChild(btnGroupPaste);
 
     const btnUngroup = createToolbarButton("Ungroup", "Flatten group into individual tags");
     popFooter.appendChild(footerLeft);
@@ -2025,6 +2034,33 @@ function createTagSelectorWidget(node, inputName, inputData) {
       }
     });
 
+    let groupPasteTimer = null;
+    btnGroupPaste.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      let clipText = "";
+      try {
+        clipText = (await navigator.clipboard?.readText?.()) || "";
+      } catch {
+        clipText = "";
+      }
+      if (!clipText.trim()) {
+        subInput.focus({ preventScroll: true });
+        return;
+      }
+      const added = addSubTokens(clipText);
+      if (added) {
+        if (groupPasteTimer) {
+          clearTimeout(groupPasteTimer);
+        }
+        btnGroupPaste.textContent = "✓";
+        groupPasteTimer = setTimeout(() => {
+          groupPasteTimer = null;
+          btnGroupPaste.textContent = "Paste";
+        }, 1000);
+      }
+      refreshGroupHeader();
+    });
+
     btnUngroup.addEventListener("click", (e) => {
       e.stopPropagation();
       ungroupPill(pill);
@@ -2083,6 +2119,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
       if (subInput.value.trim()) {
         addSubTokens(subInput.value);
         subInput.value = "";
+      }
+      if (groupPasteTimer) {
+        clearTimeout(groupPasteTimer);
+        groupPasteTimer = null;
       }
       if (usedNativePopover) {
         try {
@@ -2214,6 +2254,76 @@ function createTagSelectorWidget(node, inputName, inputData) {
     } catch {
       // Clipboard permission may be restricted in non-HTTPS contexts
     }
+  };
+
+  const pasteClipboardAsGroup = async () => {
+    let clipText = "";
+    try {
+      clipText = (await navigator.clipboard?.readText?.()) || "";
+    } catch {
+      clipText = "";
+    }
+
+    if (!clipText.trim()) {
+      if (!rawMode) {
+        createNewGroupPill();
+      } else {
+        rawEdit.focus();
+      }
+      return;
+    }
+
+    const dedupe = getDeduplicateEnabled();
+    const preserveGroups = isPreserveGroupsEnabled() || pills.some((p) => p.group > 0);
+    const targetGroup = preserveGroups && pills.length > 0 ? Math.max(...pills.map((p) => p.group)) : 0;
+    const groupItem = buildGroupItemFromText(clipText, { deduplicate: dedupe, group: targetGroup });
+    if (!groupItem) {
+      if (!rawMode) {
+        createNewGroupPill();
+      }
+      return;
+    }
+
+    if (rawMode) {
+      const token = formatGroupToken(groupItem.name, groupItem.tags, { active: groupItem.active });
+      const existing = rawEdit.value.trim();
+      if (!existing) {
+        rawEdit.value = `${token}, `;
+      } else {
+        const cleaned = existing.replace(/,\s*$/, "");
+        rawEdit.value = `${cleaned}, ${token}, `;
+      }
+      notifyValueChange();
+      rawEdit.focus();
+    } else {
+      if (quickInput.value.trim()) {
+        flushQuickInput();
+      }
+      const key = normalizeTagKey(groupItem.tag);
+      const existingPill = dedupe
+        ? pills.find((p) => normalizeTagKey(p.tag) === key)
+        : null;
+      if (existingPill) {
+        if (groupItem.active && !existingPill.active) {
+          existingPill.active = true;
+          applyPillVisualState(existingPill);
+        }
+        existingPill.el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      } else {
+        const created = createPill(groupItem);
+        created.el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+      notifyValueChange();
+    }
+
+    if (pasteFeedbackTimer) {
+      clearTimeout(pasteFeedbackTimer);
+    }
+    btnPasteGroup.textContent = "✓";
+    pasteFeedbackTimer = setTimeout(() => {
+      pasteFeedbackTimer = null;
+      btnPasteGroup.textContent = strings.btnPasteGroup;
+    }, 1000);
   };
 
   const clearAllTags = () => {
@@ -3391,6 +3501,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
       closed = true;
       window.removeEventListener("pointerdown", onOutsidePointer, true);
       window.removeEventListener("keydown", onEscape, true);
+      if (groupPasteTimer) {
+        clearTimeout(groupPasteTimer);
+        groupPasteTimer = null;
+      }
       if (usedNativePopover) {
         try {
           if (popover.matches(":popover-open")) {
@@ -3474,6 +3588,11 @@ function createTagSelectorWidget(node, inputName, inputData) {
     e.stopPropagation();
     copyActiveTags();
   });
+  btnPasteGroup.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    pasteClipboardAsGroup();
+  });
   btnClearAll.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -3525,6 +3644,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
         label: strings.menuNewGroup,
         disabled: rawMode,
         onClick: createNewGroupPill,
+      },
+      {
+        label: strings.menuPasteGroup,
+        onClick: pasteClipboardAsGroup,
       },
       {
         label: strings.menuNewTab,
@@ -3732,6 +3855,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
     if (copyFeedbackTimer) {
       clearTimeout(copyFeedbackTimer);
       copyFeedbackTimer = null;
+    }
+    if (pasteFeedbackTimer) {
+      clearTimeout(pasteFeedbackTimer);
+      pasteFeedbackTimer = null;
     }
     tabOverflowObserver?.disconnect();
     resizeObserver?.disconnect();

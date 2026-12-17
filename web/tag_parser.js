@@ -792,3 +792,69 @@ export function formatTabbedTags(tabs, options = {}) {
   });
   return lines.join("\n");
 }
+
+/**
+ * Build a single tag-group item from arbitrary pasted text (comma/newline/tabbed or a single <<...>> group).
+ * @param {string} rawText
+ * @param {{ deduplicate?: boolean, group?: number }} [options]
+ * @returns {{ tag: string, active: boolean, group: number, isGroup: true, name: string, tags: Array<{ tag: string, active: boolean }> } | null}
+ */
+export function buildGroupItemFromText(rawText, options = {}) {
+  const text = String(rawText ?? "").trim();
+  if (!text) {
+    return null;
+  }
+  const deduplicate = options.deduplicate !== undefined ? Boolean(options.deduplicate) : true;
+  const group = Number(options.group ?? 0) || 0;
+
+  let parsed;
+  if (hasTabSections(text)) {
+    const tabbed = parseTabbedTags(text, { preserveGroups: false, deduplicate });
+    parsed = tabbed.tabs.flatMap((t) => t.items || []);
+  } else {
+    parsed = parseTagStates(text, { preserveGroups: false, deduplicate });
+  }
+
+  if (parsed.length === 0) {
+    return null;
+  }
+
+  if (parsed.length === 1 && parsed[0].isGroup) {
+    return {
+      ...parsed[0],
+      group,
+      tags: (parsed[0].tags || []).map((sub) => ({ tag: sub.tag, active: sub.active !== false })),
+    };
+  }
+
+  const expanded = expandTagItems(parsed);
+  const subTags = [];
+  const seen = new Set();
+  for (const item of expanded) {
+    const clean = String(item?.tag ?? "").trim();
+    if (!clean) {
+      continue;
+    }
+    if (deduplicate) {
+      const key = normalizeTagKey(clean);
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+    }
+    subTags.push({ tag: clean, active: item.active !== false });
+  }
+
+  if (subTags.length === 0) {
+    return null;
+  }
+
+  return {
+    tag: formatGroupToken("", subTags, { active: true }),
+    active: true,
+    group,
+    isGroup: true,
+    name: "",
+    tags: subTags,
+  };
+}

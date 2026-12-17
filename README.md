@@ -90,12 +90,12 @@ Encodes `active_tags` directly into ComfyUI `CONDITIONING` using the connected `
 | **Rename tag inline** | Double-click a pill (or press `F2` on a focused pill); `Enter` saves, `Esc` cancels |
 | **Reorder pills** | Drag and drop a pill, or press `Alt + ←` / `Alt + →` on a focused pill |
 | **Remove tag** | Click `×` on a pill, press `Delete` / `Backspace` on a focused pill, or press `Backspace` in an empty input |
-| **Quick actions** | Footer buttons: **All**, **None**, **Copy**, **Clear** |
+| **Quick actions** | Footer buttons: **All**, **None**, **Copy**, **Paste Grp**, **Clear** |
 | **Tabs** | Click `+` to add a tab; double-click or `F2` to rename; drag or `Alt + ←` / `Alt + →` to reorder; right-click for tab menu |
-| **Tag groups (`<<...>>`)** | Click the group pill to toggle the whole group; click `⋯` (or double-click / `F2`) to open the popover and toggle/edit/add sub-tags, rename the group, or **Ungroup**; right-click any pill → *Convert to tag group* |
+| **Tag groups (`<<...>>`)** | Click the group pill to toggle the whole group; click `⋯` (or double-click / `F2`) to open the popover and toggle/edit/add/**Paste** sub-tags, rename the group, or **Ungroup**; click **Paste Grp** (or right-click → *Paste as tag group*) to create a group straight from clipboard; right-click any pill → *Convert to tag group* |
 | **Customize colors** | Click the palette icon in the top-right (switch between *Tab* and *Node default* scope, randomize, or toggle *Random color on new tabs*), right-click a tab → *Tab colors…*, or open ComfyUI Settings → *Tag Selector* → *Appearance* (global) |
 | **Raw text mode** | Click `✎` in the top-right corner |
-| **Context menu** | Right-click anywhere inside the widget (*Enable all*, *Disable all*, *Remove disabled*, *Copy active*, *Clear current tab*, *New tag group*, *New tab*, *Output mode*, *Customize colors…*, *Raw text mode*) |
+| **Context menu** | Right-click anywhere inside the widget (*Enable all*, *Disable all*, *Remove disabled*, *Copy active*, *Clear current tab*, *New tag group*, *Paste as tag group*, *New tab*, *Output mode*, *Customize colors…*, *Raw text mode*) |
 
 ## Tag Syntax & Parsing Behavior
 
