@@ -4,13 +4,18 @@ An interactive, pill-based tag selector custom node pack for **ComfyUI**. Type c
 
 ## Screenshots
 
-| Tabs & Tag Pills | Expandable Tag Group (`⋯`) | Per-Tab Color Customization |
-| :---: | :---: | :---: |
-| ![Tag Selector with tabs and pills](docs/screenshots/tag-selector-tabs.png) | ![Tag Group popover showing individual sub-tag switches](docs/screenshots/tag-selector-group.png) | ![Per-tab and node color customization popover](docs/screenshots/tag-selector-colors.png) |
+| Tabs & Tag Pills | Text-First Split Mode |
+| :---: | :---: |
+| ![Tag Selector with tabs and pills](docs/screenshots/tag-selector-tabs.png) | ![Tag Selector (Text) with multiline editor and read-only toggleable pills](docs/screenshots/tag-selector-text.png) |
+
+| Expandable Tag Group (`⋯`) | Per-Tab Color Customization |
+| :---: | :---: |
+| ![Tag Group popover showing individual sub-tag switches](docs/screenshots/tag-selector-group.png) | ![Per-tab and node color customization popover](docs/screenshots/tag-selector-colors.png) |
 
 ## Features
 
 - **Interactive Pill UI**: Clickable tag pills act as toggles (`active` vs `~disabled`), preserving disabled tags across saves without deleting them.
+- **Text-First Split Mode (`Tag Selector (Text)`)**: Dedicated nodes with an always-open multiline text editor on top and live read-only toggleable tag pills on the bottom—ideal for typing or pasting raw prompts freely while still toggling tags on/off with one click.
 - **Custom Colors (Global, Per-Node & Per-Tab)**: Customize active/disabled tag switch background and font colors plus general widget text color globally in ComfyUI Settings (`Tag Selector → Appearance`), as a per-node default, or individually per tab (with presets, color dots on tabs, and an optional **Random color on new tabs** toggle).
 - **Tag Tabs**: Organize tags across multiple tabs in a single-row tab bar (create with `+`, click to switch, double-click or `F2` to rename inline, drag or `Alt + ←` / `Alt + →` to reorder, duplicate/delete via right-click or `×`).
 - **Flexible Tab Output Mode**: Combine active tags from all tabs by default (`tab_output_mode = "all_tabs"`), or switch to `"active_tab"` to output only the currently selected tab.
@@ -38,7 +43,7 @@ No extra `pip` packages are required.
 
 ## Included Nodes
 
-Both nodes appear under the **`Tag Selector`** category in the node menu.
+All nodes appear under the **`Tag Selector`** category in the node menu.
 
 ### 1. `Tag Selector` (`TagSelector`)
 
@@ -58,6 +63,45 @@ Interactive pill-based tag editor with string outputs for flexible prompt pipeli
 | :--- | :--- | :--- |
 | `active_tags` | `STRING` | Enabled tags only (excluding `~`-prefixed tags), combined with `prefix` and `suffix`. |
 | `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
+
+### 3. `Tag Selector (Text)` (`TagSelectorText`)
+
+Text-first split widget: type or paste tags freely in the multiline text box on top, and click the live read-only tag pills below to toggle individual tags active or disabled (`~`) without editing or deleting them. Drag the horizontal divider between the two panes to resize.
+
+| Input | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `tags` | `STRING` | Yes | Split multiline text editor + live read-only toggleable tag pills widget. |
+| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
+| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
+| `separator` | `STRING` | No *(advanced)* | Separator used to join output tags (default: `", "`). |
+| `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups in the output (default: `False`). |
+| `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
+
+| Output | Type | Description |
+| :--- | :--- | :--- |
+| `active_tags` | `STRING` | Enabled tags only (excluding `~`-prefixed tags), combined with `prefix` and `suffix`. |
+| `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
+| `all_tags_raw` | `STRING` | Full raw tag string preserving `~` markers (and `\n\n` groups when `preserve_groups` is enabled). |
+
+### 4. `Tag Selector (Text + CLIP Encode)` (`TagSelectorTextCLIPTextEncode`)
+
+Text-first split widget that directly encodes `active_tags` into ComfyUI `CONDITIONING` using the connected `CLIP` model.
+
+| Input | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `clip` | `CLIP` | Yes | CLIP model used to tokenize and encode `active_tags`. |
+| `tags` | `STRING` | Yes | Split multiline text editor + live read-only toggleable tag pills widget. |
+| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
+| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
+| `separator` | `STRING` | No *(advanced)* | Separator used to join tags before encoding (default: `", "`). |
+| `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups (default: `False`). |
+| `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
+
+| Output | Type | Description |
+| :--- | :--- | :--- |
+| `CONDITIONING` | `CONDITIONING` | CLIP conditioning encoded from `active_tags`. |
+| `active_tags` | `STRING` | Enabled tags only, combined with `prefix` and `suffix`. |
+| `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
 | `all_tags_raw` | `STRING` | Full raw tag string preserving `~` markers (and `\n\n` groups when `preserve_groups` is enabled). |
 
 ### 2. `Tag Selector (CLIP Encode)` (`TagSelectorCLIPTextEncode`)
@@ -74,6 +118,45 @@ Encodes `active_tags` directly into ComfyUI `CONDITIONING` using the connected `
 | `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups (default: `False`). |
 | `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
 | `tab_output_mode` | `COMBO` | No *(advanced)* | Combine tags across all tabs (`all_tabs`, default) or output only the active tab (`active_tab`). |
+
+| Output | Type | Description |
+| :--- | :--- | :--- |
+| `CONDITIONING` | `CONDITIONING` | CLIP conditioning encoded from `active_tags`. |
+| `active_tags` | `STRING` | Enabled tags only, combined with `prefix` and `suffix`. |
+| `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
+
+### 3. `Tag Selector (Text)` (`TagSelectorText`)
+
+Text-first split widget: type or paste tags freely in the multiline text box on top, and click the live read-only tag pills below to toggle individual tags active or disabled (`~`) without editing or deleting them. Drag the horizontal divider between the two panes to resize.
+
+| Input | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `tags` | `STRING` | Yes | Split multiline text editor + live read-only toggleable tag pills widget. |
+| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
+| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
+| `separator` | `STRING` | No *(advanced)* | Separator used to join output tags (default: `", "`). |
+| `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups in the output (default: `False`). |
+| `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
+
+| Output | Type | Description |
+| :--- | :--- | :--- |
+| `active_tags` | `STRING` | Enabled tags only (excluding `~`-prefixed tags), combined with `prefix` and `suffix`. |
+| `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
+| `all_tags_raw` | `STRING` | Full raw tag string preserving `~` markers (and `\n\n` groups when `preserve_groups` is enabled). |
+
+### 4. `Tag Selector (Text + CLIP Encode)` (`TagSelectorTextCLIPTextEncode`)
+
+Text-first split widget that directly encodes `active_tags` into ComfyUI `CONDITIONING` using the connected `CLIP` model.
+
+| Input | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `clip` | `CLIP` | Yes | CLIP model used to tokenize and encode `active_tags`. |
+| `tags` | `STRING` | Yes | Split multiline text editor + live read-only toggleable tag pills widget. |
+| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
+| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
+| `separator` | `STRING` | No *(advanced)* | Separator used to join tags before encoding (default: `", "`). |
+| `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups (default: `False`). |
+| `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
 
 | Output | Type | Description |
 | :--- | :--- | :--- |

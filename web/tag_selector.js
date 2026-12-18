@@ -2,6 +2,7 @@ import { app } from "../../scripts/app.js";
 import {
   DEFAULT_TAB_NAME,
   buildGroupItemFromText,
+  buildReadonlyTagEntries,
   expandTagItems,
   findLastTopLevelDelimiter,
   formatGroupToken,
@@ -10,10 +11,12 @@ import {
   hasBlankLineGroups,
   normalizeTagKey,
   parseTabbedTags,
+  parseTagSpans,
   parseTagStates,
   sanitizeGroupName,
   sanitizeTabName,
   stripTagToken,
+  toggleTagSpansInText,
 } from "./tag_parser.js";
 import {
   COLOR_FIELDS,
@@ -33,6 +36,7 @@ import {
 const STYLESHEET_ID = "comfyui-tag-selector-styles";
 const CSS_URL = new URL("./tag_selector.css", import.meta.url).href;
 const MIN_WIDGET_HEIGHT = 160;
+const MIN_TEXT_WIDGET_HEIGHT = 220;
 const DRAG_THRESHOLD_PX = 5;
 let tabUidCounter = 0;
 
@@ -184,6 +188,12 @@ const STRINGS = {
   announcedMove: (tag, pos, total) => `Moved ${tag} to position ${pos} of ${total}`,
   announcedTabMove: (name, pos, total) => `Moved tab ${name} to position ${pos} of ${total}`,
   announcedCancel: "Reorder cancelled",
+  textEditorPlaceholder: "Type or paste comma-separated tags; prefix '~' to disable…",
+  readonlyEmptyHint: "Tags typed above appear here as read-only toggles",
+  readonlyActivePillTitle: (tag) => `Active tag: ${tag}\nClick to disable (~)`,
+  readonlyInactivePillTitle: (tag) => `Disabled tag (~${tag}): excluded from active_tags\nClick to enable`,
+  readonlyGroupPillTitle: (label, activeSub, totalSub, active) =>
+    `Tag group (${active ? "on" : "off"}): ${label} (${activeSub}/${totalSub})\nClick to toggle group`,
 };
 
 function getStrings() {
@@ -349,6 +359,21 @@ function forwardMiddleMouseToCanvas(container) {
   });
 }
 
+function createColorButton(title) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "ts-color-btn";
+  btn.title = title;
+  btn.setAttribute("aria-label", title);
+  btn.setAttribute("aria-haspopup", "dialog");
+  btn.setAttribute("aria-expanded", "false");
+  btn.appendChild(createPaletteIcon());
+  btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+  btn.addEventListener("keydown", (e) => e.stopPropagation());
+  btn.addEventListener("keyup", (e) => e.stopPropagation());
+  return btn;
+}
+
 function createToolbarButton(label, title, extraClass = "") {
   const btn = document.createElement("button");
   btn.type = "button";
@@ -398,17 +423,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   const headerActions = document.createElement("div");
   headerActions.className = "ts-header-actions";
 
-  const btnColors = document.createElement("button");
-  btnColors.type = "button";
-  btnColors.className = "ts-color-btn";
-  btnColors.title = strings.customizeColorsTitle;
-  btnColors.setAttribute("aria-label", strings.customizeColorsTitle);
-  btnColors.setAttribute("aria-haspopup", "dialog");
-  btnColors.setAttribute("aria-expanded", "false");
-  btnColors.appendChild(createPaletteIcon());
-  btnColors.addEventListener("pointerdown", (e) => e.stopPropagation());
-  btnColors.addEventListener("keydown", (e) => e.stopPropagation());
-  btnColors.addEventListener("keyup", (e) => e.stopPropagation());
+  const btnColors = createColorButton(strings.customizeColorsTitle);
 
   const modeToggle = document.createElement("button");
   modeToggle.type = "button";
@@ -3882,6 +3897,834 @@ function createTagSelectorWidget(node, inputName, inputData) {
   };
 }
 
+function createTagSelectorTextWidget(node, inputName, inputData) {
+  ensureStylesheet();
+  const strings = getStrings();
+
+  const DEFAULT_SPLIT_RATIO = 0.45;
+  const MIN_PANE_HEIGHT_PX = 48;
+  const MIN_SPLIT_RATIO = 0.2;
+  const MAX_SPLIT_RATIO = 0.8;
+
+  const clampSplitRatio = (val) => {
+    const num = Number(val);
+    if (!Number.isFinite(num)) {
+      return DEFAULT_SPLIT_RATIO;
+    }
+    return Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, num));
+  };
+
+  const root = document.createElement("div");
+  root.className = "ts-widget-root ts-text-widget-root";
+  root.dataset.captureWheel = "true";
+  root.style.setProperty("--comfy-widget-min-height", `${MIN_TEXT_WIDGET_HEIGHT}px`);
+
+  const splitWrap = document.createElement("div");
+  splitWrap.className = "ts-text-split";
+
+  const editorPane = document.createElement("div");
+  editorPane.className = "ts-text-editor-pane";
+
+  const textEditor = document.createElement("textarea");
+  textEditor.className = "ts-text-editor";
+  textEditor.spellcheck = false;
+  textEditor.placeholder = strings.textEditorPlaceholder;
+  textEditor.setAttribute("aria-label", "Tags text input");
+  editorPane.appendChild(textEditor);
+
+  const splitDivider = document.createElement("div");
+  splitDivider.className = "ts-split-divider";
+  splitDivider.setAttribute("role", "separator");
+  splitDivider.setAttribute("aria-orientation", "horizontal");
+  splitDivider.setAttribute("aria-label", "Resize text editor and tag pills panes");
+  splitDivider.tabIndex = 0;
+
+  const pillsPane = document.createElement("div");
+  pillsPane.className = "ts-readonly-pills-pane";
+
+  const pillsContainer = document.createElement("div");
+  pillsContainer.className = "ts-chips-container ts-readonly-chips";
+  pillsContainer.setAttribute("role", "group");
+  pillsContainer.setAttribute("aria-label", "Read-only tag toggles");
+  pillsPane.appendChild(pillsContainer);
+
+  splitWrap.appendChild(editorPane);
+  splitWrap.appendChild(splitDivider);
+  splitWrap.appendChild(pillsPane);
+
+  const footer = document.createElement("div");
+  footer.className = "ts-footer";
+
+  const countsLabel = document.createElement("span");
+  countsLabel.className = "ts-footer-counts";
+
+  const footerActions = document.createElement("div");
+  footerActions.className = "ts-footer-actions";
+
+  const btnEnableAll = createToolbarButton(strings.btnEnableAll, "Enable all tags");
+  const btnDisableAll = createToolbarButton(strings.btnDisableAll, "Disable all tags (~)");
+  const btnCopyActive = createToolbarButton(strings.btnCopyActive, strings.btnCopyActiveTitle);
+  const btnColors = createColorButton(strings.customizeColorsTitle);
+
+  footerActions.appendChild(btnEnableAll);
+  footerActions.appendChild(btnDisableAll);
+  footerActions.appendChild(btnCopyActive);
+  footerActions.appendChild(btnColors);
+
+  footer.appendChild(countsLabel);
+  footer.appendChild(footerActions);
+
+  root.appendChild(splitWrap);
+  root.appendChild(footer);
+
+  let currentEntries = [];
+  let lastRenderedSig = null;
+  let lastSerialized = "";
+  let activeMenu = null;
+  let colorPopoverCleanup = null;
+  let copyFeedbackTimer = null;
+  let splitDragCleanup = null;
+
+  const applySplitRatio = (ratio, { persist = false } = {}) => {
+    const clamped = clampSplitRatio(ratio);
+    splitWrap.style.setProperty("--ts-split-ratio", `${(clamped * 100).toFixed(2)}%`);
+    splitDivider.setAttribute("aria-valuenow", String(Math.round(clamped * 100)));
+    if (persist && node) {
+      if (!node.properties || typeof node.properties !== "object") {
+        node.properties = {};
+      }
+      node.properties.ts_split_ratio = Number(clamped.toFixed(4));
+      node.setDirtyCanvas?.(true, false);
+    }
+    return clamped;
+  };
+
+  const getSplitRatio = () => {
+    const prop = node?.properties?.ts_split_ratio;
+    return prop !== undefined ? clampSplitRatio(prop) : DEFAULT_SPLIT_RATIO;
+  };
+
+  const getDeduplicateEnabled = () => {
+    const w = node?.widgets?.find((item) => item?.name === "deduplicate");
+    return w ? Boolean(w.value) : true;
+  };
+
+  const isPreserveGroupsEnabled = () => {
+    const w = node?.widgets?.find((item) => item?.name === "preserve_groups");
+    return Boolean(w?.value);
+  };
+
+  const closeContextMenu = () => {
+    if (activeMenu) {
+      activeMenu.cleanup();
+      activeMenu = null;
+    }
+  };
+
+  const closeColorPopover = ({ restoreFocus = false } = {}) => {
+    if (colorPopoverCleanup) {
+      colorPopoverCleanup({ restoreFocus });
+    }
+  };
+
+  const buildEntrySignature = (entries) =>
+    entries
+      .map((entry) => {
+        if (entry.isGroup) {
+          const subs = entry.tags || [];
+          const activeSub = subs.filter((s) => s.active !== false).length;
+          return `G:${entry.active ? 1 : 0}:${entry.tag}:${activeSub}/${subs.length}`;
+        }
+        return `T:${entry.active ? 1 : 0}:${entry.tag}`;
+      })
+      .join("\x00");
+
+  const getExpandedStats = (entries) => {
+    const expanded = expandTagItems(entries);
+    const totalCount = expanded.length;
+    const activeCount = expanded.filter((it) => it.active !== false).length;
+    return { totalCount, activeCount };
+  };
+
+  const updateFooter = () => {
+    const { totalCount, activeCount } = getExpandedStats(currentEntries);
+    const hasAnyActiveEntry = currentEntries.some((entry) => entry.active);
+    const hasAnyInactiveEntry = currentEntries.some((entry) => !entry.active);
+
+    countsLabel.textContent = strings.countsSingle(activeCount, totalCount);
+    btnEnableAll.disabled = !hasAnyInactiveEntry;
+    btnDisableAll.disabled = !hasAnyActiveEntry;
+    btnCopyActive.disabled = activeCount === 0;
+  };
+
+  const notifyValueChange = () => {
+    const next = textEditor.value;
+    if (next !== lastSerialized) {
+      lastSerialized = next;
+      if (typeof widget.callback === "function") {
+        widget.callback(next);
+      }
+      node?.setDirtyCanvas?.(true, false);
+    }
+  };
+
+  const getGroupDisplayLabel = (entry) => {
+    if (entry.name) {
+      return entry.name;
+    }
+    const names = (entry.tags || []).map((s) => s.tag).filter(Boolean);
+    return names.length > 0 ? names.join(", ") : "empty group";
+  };
+
+  const renderReadonlyPills = ({ focusIndex = null } = {}) => {
+    const dedupe = getDeduplicateEnabled();
+    currentEntries = buildReadonlyTagEntries(textEditor.value, { deduplicate: dedupe });
+    const sig = buildEntrySignature(currentEntries);
+
+    if (sig === lastRenderedSig && focusIndex === null) {
+      updateFooter();
+      return;
+    }
+    lastRenderedSig = sig;
+
+    const fragment = document.createDocumentFragment();
+    if (currentEntries.length === 0) {
+      const empty = document.createElement("span");
+      empty.className = "ts-readonly-empty";
+      empty.textContent = strings.readonlyEmptyHint;
+      fragment.appendChild(empty);
+      pillsContainer.replaceChildren(fragment);
+      updateFooter();
+      return;
+    }
+
+    const buttons = [];
+    currentEntries.forEach((entry, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = entry.isGroup
+        ? "ts-pill ts-pill--group ts-pill--readonly"
+        : "ts-pill ts-pill--readonly";
+      btn.setAttribute("data-active", entry.active ? "true" : "false");
+      btn.setAttribute("aria-pressed", entry.active ? "true" : "false");
+
+      const labelEl = document.createElement("span");
+      labelEl.className = "ts-pill-label";
+
+      if (entry.isGroup) {
+        const subs = entry.tags || [];
+        const activeSub = subs.filter((s) => s.active !== false).length;
+        const displayLabel = getGroupDisplayLabel(entry);
+        labelEl.textContent = displayLabel;
+
+        const countEl = document.createElement("span");
+        countEl.className = "ts-pill-group-count";
+        countEl.textContent = `${activeSub}/${subs.length}`;
+
+        btn.title = strings.readonlyGroupPillTitle(displayLabel, activeSub, subs.length, entry.active);
+        btn.appendChild(labelEl);
+        btn.appendChild(countEl);
+      } else {
+        labelEl.textContent = entry.tag;
+        btn.title = entry.active
+          ? strings.readonlyActivePillTitle(entry.tag)
+          : strings.readonlyInactivePillTitle(entry.tag);
+        btn.appendChild(labelEl);
+      }
+
+      btn.addEventListener("pointerdown", (e) => {
+        if (e.button === 0) {
+          e.stopPropagation();
+        }
+      });
+      btn.addEventListener("keydown", (e) => e.stopPropagation());
+      btn.addEventListener("keyup", (e) => e.stopPropagation());
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const latest = currentEntries[idx];
+        if (!latest) {
+          return;
+        }
+        const scrollTop = textEditor.scrollTop;
+        const nextText = toggleTagSpansInText(textEditor.value, latest.spans, !latest.active);
+        if (nextText === textEditor.value) {
+          return;
+        }
+        textEditor.value = nextText;
+        textEditor.scrollTop = scrollTop;
+        const isKeyboardClick = e.detail === 0;
+        renderReadonlyPills({ focusIndex: isKeyboardClick ? idx : null });
+        notifyValueChange();
+      });
+
+      fragment.appendChild(btn);
+      buttons.push(btn);
+    });
+
+    pillsContainer.replaceChildren(fragment);
+    updateFooter();
+
+    if (focusIndex !== null && buttons[focusIndex]) {
+      buttons[focusIndex].focus({ preventScroll: true });
+    }
+  };
+
+  const setAllTagsActive = (targetActive) => {
+    const spans = parseTagSpans(textEditor.value);
+    if (spans.length === 0) {
+      return;
+    }
+    const scrollTop = textEditor.scrollTop;
+    const nextText = toggleTagSpansInText(textEditor.value, spans, targetActive);
+    if (nextText === textEditor.value) {
+      return;
+    }
+    textEditor.value = nextText;
+    textEditor.scrollTop = scrollTop;
+    renderReadonlyPills();
+    notifyValueChange();
+  };
+
+  const copyActiveTags = async () => {
+    const preserveGroups = isPreserveGroupsEnabled();
+    const dedupe = getDeduplicateEnabled();
+    const parsed = parseTagStates(textEditor.value, {
+      preserveGroups,
+      deduplicate: dedupe,
+    });
+    const expanded = expandTagItems(parsed);
+    const seen = new Set();
+    const activeItems = [];
+    for (const item of expanded) {
+      if (item.active === false) {
+        continue;
+      }
+      const key = normalizeTagKey(item.tag);
+      if (dedupe && seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      activeItems.push({
+        tag: item.tag,
+        active: true,
+        group: preserveGroups ? Number(item.group) || 0 : 0,
+      });
+    }
+    const activeStr = formatTagStates(activeItems, {
+      includeInactive: false,
+      separator: ", ",
+      preserveGroups,
+    });
+    try {
+      await navigator.clipboard?.writeText?.(activeStr);
+      if (copyFeedbackTimer) {
+        clearTimeout(copyFeedbackTimer);
+      }
+      btnCopyActive.textContent = "Copied!";
+      copyFeedbackTimer = setTimeout(() => {
+        btnCopyActive.textContent = strings.btnCopyActive;
+      }, 1100);
+    } catch {
+      // Clipboard API unavailable in restricted contexts
+    }
+  };
+
+  const openColorPopover = () => {
+    if (colorPopoverCleanup) {
+      closeColorPopover({ restoreFocus: true });
+      return;
+    }
+    closeContextMenu();
+
+    const popover = document.createElement("div");
+    popover.className = "ts-color-popover";
+    popover.setAttribute("role", "dialog");
+    popover.setAttribute("aria-label", strings.customizeColorsTitle);
+
+    const supportsPopover =
+      typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
+    if (supportsPopover) {
+      popover.setAttribute("popover", "manual");
+    }
+
+    const header = document.createElement("div");
+    header.className = "ts-color-popover-header";
+
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = "Tag & Switch Colors";
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ts-color-popover-close";
+    closeBtn.textContent = "×";
+    closeBtn.title = "Close";
+    closeBtn.setAttribute("aria-label", "Close color settings");
+
+    header.appendChild(titleSpan);
+    header.appendChild(closeBtn);
+    popover.appendChild(header);
+
+    const presetsRow = document.createElement("div");
+    presetsRow.className = "ts-color-presets";
+    presetsRow.setAttribute("role", "group");
+    presetsRow.setAttribute("aria-label", "Color presets");
+
+    const presetButtons = [];
+    const inputByKey = new Map();
+    const hexByKey = new Map();
+
+    const getEffective = () =>
+      resolveEffectiveColors(node?.properties?.ts_colors, getGlobalColors());
+
+    const syncPopoverControls = () => {
+      const effective = getEffective();
+      for (const field of COLOR_FIELDS) {
+        const val = effective[field.key];
+        const inp = inputByKey.get(field.key);
+        const hexEl = hexByKey.get(field.key);
+        if (inp) {
+          inp.value = val;
+        }
+        if (hexEl) {
+          hexEl.textContent = val;
+        }
+      }
+      presetButtons.forEach(({ btn, preset }) => {
+        const matches =
+          effective.activeBg === preset.activeBg && effective.activeText === preset.activeText;
+        btn.setAttribute("aria-pressed", matches ? "true" : "false");
+      });
+    };
+
+    const updateNodeColors = (patch) => {
+      if (!node.properties || typeof node.properties !== "object") {
+        node.properties = {};
+      }
+      const next = sanitizeNodeColors({ ...(node.properties.ts_colors || {}), ...patch });
+      if (Object.keys(next).length > 0) {
+        node.properties.ts_colors = next;
+      } else {
+        delete node.properties.ts_colors;
+      }
+      applyNodeColors(root, next);
+      syncPopoverControls();
+      node?.setDirtyCanvas?.(true, false);
+    };
+
+    for (const preset of THEME_PRESETS) {
+      const swatch = document.createElement("button");
+      swatch.type = "button";
+      swatch.className = "ts-color-preset-swatch";
+      swatch.title = preset.name;
+      swatch.setAttribute("aria-label", `${preset.name} preset`);
+      swatch.style.backgroundColor = preset.activeBg;
+      swatch.addEventListener("pointerdown", (e) => e.stopPropagation());
+      swatch.addEventListener("click", (e) => {
+        e.stopPropagation();
+        updateNodeColors({ activeBg: preset.activeBg, activeText: preset.activeText });
+      });
+      presetsRow.appendChild(swatch);
+      presetButtons.push({ btn: swatch, preset });
+    }
+
+    const randomBtn = document.createElement("button");
+    randomBtn.type = "button";
+    randomBtn.className = "ts-color-random-btn";
+    randomBtn.textContent = "🎲";
+    randomBtn.title = "Pick random color";
+    randomBtn.setAttribute("aria-label", "Pick random color");
+    randomBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    randomBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const current = getEffective();
+      const picked = pickRandomTabColor(current.activeBg ? [current.activeBg] : []);
+      updateNodeColors(picked);
+    });
+    presetsRow.appendChild(randomBtn);
+    popover.appendChild(presetsRow);
+
+    const rowsEl = document.createElement("div");
+    rowsEl.className = "ts-color-rows";
+
+    for (const field of COLOR_FIELDS) {
+      const row = document.createElement("label");
+      row.className = "ts-color-row";
+
+      const labelText = document.createElement("span");
+      labelText.className = "ts-color-row-label";
+      labelText.textContent = field.label;
+
+      const control = document.createElement("span");
+      control.className = "ts-color-row-control";
+
+      const input = document.createElement("input");
+      input.type = "color";
+      input.className = "ts-color-input";
+      input.setAttribute("aria-label", field.label);
+
+      const hexSpan = document.createElement("span");
+      hexSpan.className = "ts-color-hex";
+
+      input.addEventListener("pointerdown", (e) => e.stopPropagation());
+      input.addEventListener("input", () => {
+        const hex = normalizeHexColor(input.value);
+        if (hex) {
+          updateNodeColors({ [field.key]: hex });
+        }
+      });
+      input.addEventListener("change", () => {
+        const hex = normalizeHexColor(input.value);
+        if (hex) {
+          updateNodeColors({ [field.key]: hex });
+        }
+      });
+
+      control.appendChild(input);
+      control.appendChild(hexSpan);
+      row.appendChild(labelText);
+      row.appendChild(control);
+      rowsEl.appendChild(row);
+
+      inputByKey.set(field.key, input);
+      hexByKey.set(field.key, hexSpan);
+    }
+    popover.appendChild(rowsEl);
+
+    const popFooter = document.createElement("div");
+    popFooter.className = "ts-color-popover-footer";
+
+    const btnReset = createToolbarButton("Reset to global", "Clear node color overrides");
+    const btnPromote = createToolbarButton("Save as global", "Apply these colors to all Tag Selector nodes");
+
+    btnReset.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (node?.properties) {
+        delete node.properties.ts_colors;
+      }
+      applyNodeColors(root, null);
+      syncPopoverControls();
+      node?.setDirtyCanvas?.(true, false);
+    });
+
+    btnPromote.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const effective = getEffective();
+      setGlobalColors(effective);
+      if (node?.properties) {
+        delete node.properties.ts_colors;
+      }
+      applyNodeColors(root, null);
+      syncPopoverControls();
+      node?.setDirtyCanvas?.(true, false);
+    });
+
+    popFooter.appendChild(btnReset);
+    popFooter.appendChild(btnPromote);
+    popover.appendChild(popFooter);
+
+    syncPopoverControls();
+    document.body.appendChild(popover);
+
+    let usedNativePopover = false;
+    if (supportsPopover) {
+      try {
+        popover.showPopover();
+        usedNativePopover = true;
+      } catch {
+        usedNativePopover = false;
+      }
+    }
+    if (!usedNativePopover) {
+      popover.classList.add("ts-color-popover--open");
+    }
+
+    const anchorRect = btnColors.getBoundingClientRect();
+    const popRect = popover.getBoundingClientRect();
+    const left = Math.max(8, Math.min(anchorRect.right - popRect.width, window.innerWidth - popRect.width - 8));
+    let top = anchorRect.bottom + 6;
+    if (top + popRect.height > window.innerHeight - 8) {
+      top = Math.max(8, anchorRect.top - popRect.height - 6);
+    }
+    popover.style.left = `${left}px`;
+    popover.style.top = `${top}px`;
+
+    btnColors.setAttribute("aria-expanded", "true");
+
+    let closed = false;
+    const onOutsidePointer = (evt) => {
+      if (!popover.contains(evt.target) && !btnColors.contains(evt.target)) {
+        cleanup({ restoreFocus: false });
+      }
+    };
+    const onEscape = (evt) => {
+      if (evt.key === "Escape") {
+        evt.preventDefault();
+        evt.stopPropagation();
+        cleanup({ restoreFocus: true });
+      }
+    };
+
+    const cleanup = ({ restoreFocus = false } = {}) => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      window.removeEventListener("pointerdown", onOutsidePointer, true);
+      window.removeEventListener("keydown", onEscape, true);
+      if (usedNativePopover) {
+        try {
+          if (popover.matches(":popover-open")) {
+            popover.hidePopover();
+          }
+        } catch {
+          // Ignore
+        }
+      }
+      popover.classList.remove("ts-color-popover--open");
+      popover.remove();
+      btnColors.setAttribute("aria-expanded", "false");
+      colorPopoverCleanup = null;
+      if (restoreFocus) {
+        btnColors.focus({ preventScroll: true });
+      }
+    };
+
+    closeBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      cleanup({ restoreFocus: true });
+    });
+
+    window.addEventListener("pointerdown", onOutsidePointer, true);
+    window.addEventListener("keydown", onEscape, true);
+    colorPopoverCleanup = cleanup;
+  };
+
+  textEditor.addEventListener("pointerdown", (e) => {
+    if (e.button !== 1) {
+      e.stopPropagation();
+    }
+  });
+  textEditor.addEventListener("keydown", (e) => e.stopPropagation());
+  textEditor.addEventListener("keyup", (e) => e.stopPropagation());
+  textEditor.addEventListener("input", () => {
+    renderReadonlyPills();
+    notifyValueChange();
+  });
+
+  splitDivider.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    splitDragCleanup?.();
+
+    const splitRect = splitWrap.getBoundingClientRect();
+    const totalH = splitRect.height - splitDivider.offsetHeight;
+    if (totalH <= MIN_PANE_HEIGHT_PX * 2) {
+      return;
+    }
+
+    splitDivider.classList.add("ts-split-dragging");
+    try {
+      splitDivider.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors
+    }
+
+    const updateFromClientY = (clientY, persist) => {
+      const offsetY = clientY - splitRect.top;
+      const minPx = Math.max(MIN_PANE_HEIGHT_PX, totalH * MIN_SPLIT_RATIO);
+      const maxPx = Math.min(totalH - MIN_PANE_HEIGHT_PX, totalH * MAX_SPLIT_RATIO);
+      const clampedPx = Math.max(minPx, Math.min(maxPx, offsetY));
+      applySplitRatio(clampedPx / totalH, { persist });
+    };
+
+    const onMove = (evt) => {
+      updateFromClientY(evt.clientY, false);
+    };
+    const cleanup = (evt, commit) => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
+      splitDivider.classList.remove("ts-split-dragging");
+      try {
+        splitDivider.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      splitDragCleanup = null;
+      if (commit && evt) {
+        updateFromClientY(evt.clientY, true);
+      }
+    };
+    const onUp = (evt) => cleanup(evt, true);
+    const onCancel = () => cleanup(null, false);
+
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
+    splitDragCleanup = () => cleanup(null, false);
+  });
+
+  splitDivider.addEventListener("dblclick", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    applySplitRatio(DEFAULT_SPLIT_RATIO, { persist: true });
+  });
+
+  splitDivider.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      applySplitRatio(getSplitRatio() - 0.05, { persist: true });
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      applySplitRatio(getSplitRatio() + 0.05, { persist: true });
+    }
+  });
+  splitDivider.addEventListener("keyup", (e) => e.stopPropagation());
+
+  btnEnableAll.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setAllTagsActive(true);
+  });
+  btnDisableAll.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setAllTagsActive(false);
+  });
+  btnCopyActive.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    copyActiveTags();
+  });
+  btnColors.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openColorPopover();
+  });
+
+  pillsPane.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    closeContextMenu();
+    const { totalCount, activeCount } = getExpandedStats(currentEntries);
+    const hasActive = currentEntries.some((entry) => entry.active);
+    const hasInactive = currentEntries.some((entry) => !entry.active);
+    const cleanup = mountContextMenu(
+      e.clientX,
+      e.clientY,
+      [
+        {
+          label: strings.menuEnableAll,
+          disabled: totalCount === 0 || !hasInactive,
+          onClick: () => setAllTagsActive(true),
+        },
+        {
+          label: strings.menuDisableAll,
+          disabled: totalCount === 0 || !hasActive,
+          onClick: () => setAllTagsActive(false),
+        },
+        {
+          label: strings.menuCopyActive,
+          disabled: activeCount === 0,
+          onClick: copyActiveTags,
+        },
+        { separator: true },
+        {
+          label: strings.menuCustomizeColors,
+          onClick: openColorPopover,
+        },
+      ],
+      () => {
+        activeMenu = null;
+      },
+    );
+    activeMenu = { cleanup };
+  });
+
+  attachWheelZoomHandler(textEditor);
+  attachWheelZoomHandler(pillsPane);
+  forwardMiddleMouseToCanvas(root);
+
+  const hookDeduplicateWidget = () => {
+    const w = node?.widgets?.find((item) => item?.name === "deduplicate");
+    if (!w || w._tsTextHooked) {
+      return;
+    }
+    w._tsTextHooked = true;
+    const origCb = typeof w.callback === "function" ? w.callback.bind(w) : null;
+    w.callback = (val, ...rest) => {
+      const res = origCb ? origCb(val, ...rest) : undefined;
+      renderReadonlyPills();
+      return res;
+    };
+  };
+
+  const setValue = (value) => {
+    const raw = typeof value === "string" ? value : value == null ? "" : String(value);
+    textEditor.value = raw;
+    lastSerialized = raw;
+    lastRenderedSig = null;
+    renderReadonlyPills();
+  };
+
+  const widget = node.addDOMWidget(inputName, "TAG_SELECTOR_TEXT_WIDGET", root, {
+    getValue: () => textEditor.value,
+    setValue,
+    getMinHeight: () => MIN_TEXT_WIDGET_HEIGHT,
+    hideOnZoom: false,
+    selectOn: ["click", "focus"],
+    hideInPanel: true,
+  });
+
+  widget.serializeValue = () => textEditor.value;
+
+  applyNodeColors(root, node?.properties?.ts_colors);
+  applySplitRatio(getSplitRatio(), { persist: false });
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => hookDeduplicateWidget());
+  }
+
+  if (node && !node._tsTextConfigureHooked) {
+    node._tsTextConfigureHooked = true;
+    const origOnConfigure = typeof node.onConfigure === "function" ? node.onConfigure.bind(node) : null;
+    node.onConfigure = function (info) {
+      const res = origOnConfigure ? origOnConfigure(info) : undefined;
+      applyNodeColors(root, node?.properties?.ts_colors);
+      applySplitRatio(getSplitRatio(), { persist: false });
+      hookDeduplicateWidget();
+      renderReadonlyPills();
+      return res;
+    };
+  }
+
+  const baseOnRemove = typeof widget.onRemove === "function" ? widget.onRemove.bind(widget) : null;
+  widget.onRemove = () => {
+    closeContextMenu();
+    closeColorPopover({ restoreFocus: false });
+    splitDragCleanup?.();
+    if (copyFeedbackTimer) {
+      clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = null;
+    }
+    baseOnRemove?.();
+  };
+
+  const initialDefault = inputData?.default ?? "";
+  setValue(initialDefault);
+
+  return {
+    widget,
+    minWidth: 340,
+    minHeight: 225,
+  };
+}
+
 app.registerExtension({
   name: "ComfyUI.TagSelector",
 
@@ -3915,6 +4758,9 @@ app.registerExtension({
     return {
       TAG_SELECTOR_WIDGET(node, inputName, inputData) {
         return createTagSelectorWidget(node, inputName, inputData);
+      },
+      TAG_SELECTOR_TEXT_WIDGET(node, inputName, inputData) {
+        return createTagSelectorTextWidget(node, inputName, inputData);
       },
     };
   },

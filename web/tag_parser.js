@@ -858,3 +858,227 @@ export function buildGroupItemFromText(rawText, options = {}) {
     tags: subTags,
   };
 }
+
+/**
+ * Parse text into span records preserving exact character offsets for in-place toggling.
+ * Skips <<<TAB:...>>> header lines and lone '~' tokens while typing.
+ * @param {string} text
+ * @returns {Array<{ tag: string, active: boolean, start: number, end: number, tagStart: number, raw: string, isGroup?: boolean, name?: string, tags?: Array<{ tag: string, active: boolean }> }>}
+ */
+export function parseTagSpans(text) {
+  const source = String(text ?? "");
+  if (!source.trim()) {
+    return [];
+  }
+
+  const spans = [];
+  let lineStart = 0;
+
+  while (lineStart <= source.length) {
+    const nlIdx = source.indexOf("\n", lineStart);
+    const rawLineEnd = nlIdx === -1 ? source.length : nlIdx;
+    const lineEnd = rawLineEnd > lineStart && source[rawLineEnd - 1] === "\r" ? rawLineEnd - 1 : rawLineEnd;
+    const line = source.slice(lineStart, lineEnd);
+
+    if (line.trim() && !TAB_HEADER_RE.test(line)) {
+      const paired = pairedBracketIndices(line);
+      const { openers: angleOpeners, closers: angleClosers } = pairedDoubleAngleIndices(line);
+
+      const segments = [];
+      let segStart = 0;
+      let depth = 0;
+      let escaped = false;
+      let i = 0;
+
+      while (i < line.length) {
+        const ch = line[i];
+        if (escaped) {
+          escaped = false;
+          i += 1;
+          continue;
+        }
+        if (ch === "\\") {
+          escaped = true;
+          i += 1;
+          continue;
+        }
+        if (angleOpeners.has(i)) {
+          depth += 1;
+          i += 2;
+          continue;
+        }
+        if (angleClosers.has(i)) {
+          depth = Math.max(0, depth - 1);
+          i += 2;
+          continue;
+        }
+        if (paired.has(i)) {
+          if (ch === "(" || ch === "[") {
+            depth += 1;
+          } else if (ch === ")" || ch === "]") {
+            depth = Math.max(0, depth - 1);
+          }
+          i += 1;
+          continue;
+        }
+        if (ch === "," && depth === 0) {
+          segments.push([segStart, i]);
+          segStart = i + 1;
+        }
+        i += 1;
+      }
+      segments.push([segStart, line.length]);
+
+      for (const [rawStart, rawEnd] of segments) {
+        let trimStart = rawStart;
+        let trimEnd = rawEnd;
+        while (trimStart < trimEnd && /\s/.test(line[trimStart])) {
+          trimStart += 1;
+        }
+        while (trimEnd > trimStart && /\s/.test(line[trimEnd - 1])) {
+          trimEnd -= 1;
+        }
+        if (trimStart >= trimEnd) {
+          continue;
+        }
+
+        const raw = line.slice(trimStart, trimEnd);
+        let active = true;
+        let clean = raw;
+        let prefixLen = 0;
+
+        if (raw.startsWith(INACTIVE_TAG_PREFIX)) {
+          const match = /^~+\s*/.exec(raw);
+          prefixLen = match ? match[0].length : 1;
+          clean = raw.slice(prefixLen).trim();
+          if (!clean) {
+            continue;
+          }
+          active = false;
+        }
+
+        const span = {
+          tag: clean,
+          active,
+          start: lineStart + trimStart,
+          end: lineStart + trimEnd,
+          tagStart: lineStart + trimStart + prefixLen,
+          raw,
+        };
+
+        const parsedGroup = parseGroupToken(clean, { deduplicate: false });
+        if (parsedGroup !== null) {
+          const canonical = formatGroupToken(parsedGroup.name, parsedGroup.tags, { active: true });
+          if (!canonical) {
+            continue;
+          }
+          span.tag = canonical;
+          span.isGroup = true;
+          span.name = parsedGroup.name;
+          span.tags = parsedGroup.tags;
+        }
+
+        spans.push(span);
+      }
+    }
+
+    if (nlIdx === -1) {
+      break;
+    }
+    lineStart = nlIdx + 1;
+  }
+
+  return spans;
+}
+
+/**
+ * Build read-only pill entries from raw text, optionally deduplicating case- and underscore-insensitively.
+ * When deduplicating, the first occurrence sets active/metadata while all matching spans are collected.
+ * @param {string} text
+ * @param {{ deduplicate?: boolean }} [options]
+ * @returns {Array<{ tag: string, active: boolean, spans: Array<object>, isGroup?: boolean, name?: string, tags?: Array<{ tag: string, active: boolean }> }>}
+ */
+export function buildReadonlyTagEntries(text, options = {}) {
+  const deduplicate = options.deduplicate !== undefined ? Boolean(options.deduplicate) : true;
+  const spans = parseTagSpans(text);
+  if (spans.length === 0) {
+    return [];
+  }
+
+  if (!deduplicate) {
+    return spans.map((span) => {
+      const entry = {
+        tag: span.tag,
+        active: span.active,
+        spans: [span],
+      };
+      if (span.isGroup) {
+        entry.isGroup = true;
+        entry.name = span.name;
+        entry.tags = span.tags;
+      }
+      return entry;
+    });
+  }
+
+  const entries = [];
+  const byKey = new Map();
+
+  for (const span of spans) {
+    const key = normalizeTagKey(span.tag);
+    if (byKey.has(key)) {
+      byKey.get(key).spans.push(span);
+      continue;
+    }
+    const entry = {
+      tag: span.tag,
+      active: span.active,
+      spans: [span],
+    };
+    if (span.isGroup) {
+      entry.isGroup = true;
+      entry.name = span.name;
+      entry.tags = span.tags;
+    }
+    byKey.set(key, entry);
+    entries.push(entry);
+  }
+
+  return entries;
+}
+
+/**
+ * Toggle only the specified tag spans in text to targetActive while preserving surrounding text verbatim.
+ * @param {string} text
+ * @param {Array<{ active: boolean, start: number, tagStart: number }>} spans
+ * @param {boolean} targetActive
+ * @returns {string}
+ */
+export function toggleTagSpansInText(text, spans, targetActive) {
+  const source = String(text ?? "");
+  if (!Array.isArray(spans) || spans.length === 0) {
+    return source;
+  }
+
+  const wantActive = Boolean(targetActive);
+  const sorted = [...spans].sort((a, b) => b.start - a.start);
+  let out = source;
+  let lastStart = Infinity;
+
+  for (const span of sorted) {
+    if (!span || span.start >= lastStart || span.start < 0 || span.start > out.length) {
+      continue;
+    }
+    lastStart = span.start;
+
+    if (wantActive) {
+      if (!span.active && span.tagStart > span.start && span.tagStart <= out.length) {
+        out = out.slice(0, span.start) + out.slice(span.tagStart);
+      }
+    } else if (span.active) {
+      out = out.slice(0, span.start) + INACTIVE_TAG_PREFIX + out.slice(span.start);
+    }
+  }
+
+  return out;
+}
