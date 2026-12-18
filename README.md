@@ -15,7 +15,7 @@ An interactive, pill-based tag selector custom node pack for **ComfyUI**. Type c
 ## Features
 
 - **Interactive Pill UI**: Clickable tag pills act as toggles (`active` vs `~disabled`), preserving disabled tags across saves without deleting them.
-- **Text-First Split Mode (`Tag Selector (Text)`)**: Dedicated nodes with an always-open multiline text editor on top and live read-only toggleable tag pills on the bottom—ideal for typing or pasting raw prompts freely while still toggling tags on/off with one click.
+- **Text-First Split Mode (`Tag Selector (Text)`)**: Dedicated nodes with a standard connectable multiline `text` input on top (type tags directly or wire any upstream `STRING` node into `text`) and live read-only toggleable tag pills on the bottom—toggle tags on/off with one click without editing or deleting the source text.
 - **Custom Colors (Global, Per-Node & Per-Tab)**: Customize active/disabled tag switch background and font colors plus general widget text color globally in ComfyUI Settings (`Tag Selector → Appearance`), as a per-node default, or individually per tab (with presets, color dots on tabs, and an optional **Random color on new tabs** toggle).
 - **Tag Tabs**: Organize tags across multiple tabs in a single-row tab bar (create with `+`, click to switch, double-click or `F2` to rename inline, drag or `Alt + ←` / `Alt + →` to reorder, duplicate/delete via right-click or `×`).
 - **Flexible Tab Output Mode**: Combine active tags from all tabs by default (`tab_output_mode = "all_tabs"`), or switch to `"active_tab"` to output only the currently selected tab.
@@ -66,11 +66,12 @@ Interactive pill-based tag editor with string outputs for flexible prompt pipeli
 
 ### 3. `Tag Selector (Text)` (`TagSelectorText`)
 
-Text-first split widget: type or paste tags freely in the multiline text box on top, and click the live read-only tag pills below to toggle individual tags active or disabled (`~`) without editing or deleting them. Drag the horizontal divider between the two panes to resize.
+Text-first mode with a connectable multiline `text` input on top and live read-only toggleable tag pills directly underneath (`disabled_tags`). Type or paste tags directly into `text`, or connect any upstream `STRING` source (such as a primitive, prompt generator, or tagger node) into `text`—then click the read-only pills below to toggle tags active or disabled without modifying the source text.
 
 | Input | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `tags` | `STRING` | Yes | Split multiline text editor + live read-only toggleable tag pills widget. |
+| `text` | `STRING` | Yes | Multiline text/tags source (editable directly or connectable from any upstream `STRING` output). |
+| `disabled_tags` | `STRING` | Yes | Read-only toggleable tag pills widget storing per-tag overrides (e.g., `horns` to disable, `+horns` to force-enable an upstream `~horns`). |
 | `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
 | `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
 | `separator` | `STRING` | No *(advanced)* | Separator used to join output tags (default: `", "`). |
@@ -79,18 +80,19 @@ Text-first split widget: type or paste tags freely in the multiline text box on 
 
 | Output | Type | Description |
 | :--- | :--- | :--- |
-| `active_tags` | `STRING` | Enabled tags only (excluding `~`-prefixed tags), combined with `prefix` and `suffix`. |
-| `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
+| `active_tags` | `STRING` | Enabled tags only (excluding `~` and disabled overrides), combined with `prefix` and `suffix`. |
+| `inactive_tags` | `STRING` | Disabled tags without the `~` prefix (useful for negative prompts). |
 | `all_tags_raw` | `STRING` | Full raw tag string preserving `~` markers (and `\n\n` groups when `preserve_groups` is enabled). |
 
 ### 4. `Tag Selector (Text + CLIP Encode)` (`TagSelectorTextCLIPTextEncode`)
 
-Text-first split widget that directly encodes `active_tags` into ComfyUI `CONDITIONING` using the connected `CLIP` model.
+Text-first mode (type directly or connect an upstream `STRING` source to `text`) with read-only toggleable pills that directly encodes `active_tags` into ComfyUI `CONDITIONING` using the connected `CLIP` model.
 
 | Input | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `clip` | `CLIP` | Yes | CLIP model used to tokenize and encode `active_tags`. |
-| `tags` | `STRING` | Yes | Split multiline text editor + live read-only toggleable tag pills widget. |
+| `text` | `STRING` | Yes | Multiline text/tags source (editable directly or connectable from any upstream `STRING` output). |
+| `disabled_tags` | `STRING` | Yes | Read-only toggleable tag pills widget storing per-tag overrides. |
 | `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
 | `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
 | `separator` | `STRING` | No *(advanced)* | Separator used to join tags before encoding (default: `", "`). |
@@ -127,11 +129,12 @@ Encodes `active_tags` directly into ComfyUI `CONDITIONING` using the connected `
 
 ### 3. `Tag Selector (Text)` (`TagSelectorText`)
 
-Text-first split widget: type or paste tags freely in the multiline text box on top, and click the live read-only tag pills below to toggle individual tags active or disabled (`~`) without editing or deleting them. Drag the horizontal divider between the two panes to resize.
+Text-first mode with a connectable multiline `text` input on top and live read-only toggleable tag pills directly underneath (`disabled_tags`). Type or paste tags directly into `text`, or connect any upstream `STRING` source (such as a primitive, prompt generator, or tagger node) into `text`—then click the read-only pills below to toggle tags active or disabled without modifying the source text.
 
 | Input | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `tags` | `STRING` | Yes | Split multiline text editor + live read-only toggleable tag pills widget. |
+| `text` | `STRING` | Yes | Multiline text/tags source (editable directly or connectable from any upstream `STRING` output). |
+| `disabled_tags` | `STRING` | Yes | Read-only toggleable tag pills widget storing per-tag overrides (e.g., `horns` to disable, `+horns` to force-enable an upstream `~horns`). |
 | `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
 | `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
 | `separator` | `STRING` | No *(advanced)* | Separator used to join output tags (default: `", "`). |
@@ -140,18 +143,19 @@ Text-first split widget: type or paste tags freely in the multiline text box on 
 
 | Output | Type | Description |
 | :--- | :--- | :--- |
-| `active_tags` | `STRING` | Enabled tags only (excluding `~`-prefixed tags), combined with `prefix` and `suffix`. |
-| `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
+| `active_tags` | `STRING` | Enabled tags only (excluding `~` and disabled overrides), combined with `prefix` and `suffix`. |
+| `inactive_tags` | `STRING` | Disabled tags without the `~` prefix (useful for negative prompts). |
 | `all_tags_raw` | `STRING` | Full raw tag string preserving `~` markers (and `\n\n` groups when `preserve_groups` is enabled). |
 
 ### 4. `Tag Selector (Text + CLIP Encode)` (`TagSelectorTextCLIPTextEncode`)
 
-Text-first split widget that directly encodes `active_tags` into ComfyUI `CONDITIONING` using the connected `CLIP` model.
+Text-first mode (type directly or connect an upstream `STRING` source to `text`) with read-only toggleable pills that directly encodes `active_tags` into ComfyUI `CONDITIONING` using the connected `CLIP` model.
 
 | Input | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `clip` | `CLIP` | Yes | CLIP model used to tokenize and encode `active_tags`. |
-| `tags` | `STRING` | Yes | Split multiline text editor + live read-only toggleable tag pills widget. |
+| `text` | `STRING` | Yes | Multiline text/tags source (editable directly or connectable from any upstream `STRING` output). |
+| `disabled_tags` | `STRING` | Yes | Read-only toggleable tag pills widget storing per-tag overrides. |
 | `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
 | `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
 | `separator` | `STRING` | No *(advanced)* | Separator used to join tags before encoding (default: `", "`). |

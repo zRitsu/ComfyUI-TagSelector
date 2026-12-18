@@ -1,8 +1,8 @@
 import { app } from "../../scripts/app.js";
 import {
   DEFAULT_TAB_NAME,
+  buildEffectiveReadonlyEntries,
   buildGroupItemFromText,
-  buildReadonlyTagEntries,
   expandTagItems,
   findLastTopLevelDelimiter,
   formatGroupToken,
@@ -11,12 +11,12 @@ import {
   hasBlankLineGroups,
   normalizeTagKey,
   parseTabbedTags,
-  parseTagSpans,
   parseTagStates,
   sanitizeGroupName,
   sanitizeTabName,
+  setAllOverridesForEntries,
   stripTagToken,
-  toggleTagSpansInText,
+  toggleOverrideForEntry,
 } from "./tag_parser.js";
 import {
   COLOR_FIELDS,
@@ -34,9 +34,9 @@ import {
 } from "./tag_theme.js";
 
 const STYLESHEET_ID = "comfyui-tag-selector-styles";
-const CSS_URL = new URL("./tag_selector.css", import.meta.url).href;
+const CSS_URL = new URL("./tag_selector.css?v=2", import.meta.url).href;
 const MIN_WIDGET_HEIGHT = 160;
-const MIN_TEXT_WIDGET_HEIGHT = 220;
+const MIN_TEXT_WIDGET_HEIGHT = 120;
 const DRAG_THRESHOLD_PX = 5;
 let tabUidCounter = 0;
 
@@ -188,8 +188,10 @@ const STRINGS = {
   announcedMove: (tag, pos, total) => `Moved ${tag} to position ${pos} of ${total}`,
   announcedTabMove: (name, pos, total) => `Moved tab ${name} to position ${pos} of ${total}`,
   announcedCancel: "Reorder cancelled",
-  textEditorPlaceholder: "Type or paste comma-separated tags; prefix '~' to disable…",
-  readonlyEmptyHint: "Tags typed above appear here as read-only toggles",
+  readonlyEmptyHint: "Type tags above — read-only toggles appear here",
+  readonlyConnectedEmptyHint: "Connected — run workflow to load tags from input",
+  readonlyLinkedBadge: "Linked",
+  readonlyLinkedBadgeTitle: "Reading tags from connected text input",
   readonlyActivePillTitle: (tag) => `Active tag: ${tag}\nClick to disable (~)`,
   readonlyInactivePillTitle: (tag) => `Disabled tag (~${tag}): excluded from active_tags\nClick to enable`,
   readonlyGroupPillTitle: (label, activeSub, totalSub, active) =>
@@ -3901,43 +3903,10 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
   ensureStylesheet();
   const strings = getStrings();
 
-  const DEFAULT_SPLIT_RATIO = 0.45;
-  const MIN_PANE_HEIGHT_PX = 48;
-  const MIN_SPLIT_RATIO = 0.2;
-  const MAX_SPLIT_RATIO = 0.8;
-
-  const clampSplitRatio = (val) => {
-    const num = Number(val);
-    if (!Number.isFinite(num)) {
-      return DEFAULT_SPLIT_RATIO;
-    }
-    return Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, num));
-  };
-
   const root = document.createElement("div");
-  root.className = "ts-widget-root ts-text-widget-root";
+  root.className = "ts-widget-root ts-readonly-widget-root";
   root.dataset.captureWheel = "true";
   root.style.setProperty("--comfy-widget-min-height", `${MIN_TEXT_WIDGET_HEIGHT}px`);
-
-  const splitWrap = document.createElement("div");
-  splitWrap.className = "ts-text-split";
-
-  const editorPane = document.createElement("div");
-  editorPane.className = "ts-text-editor-pane";
-
-  const textEditor = document.createElement("textarea");
-  textEditor.className = "ts-text-editor";
-  textEditor.spellcheck = false;
-  textEditor.placeholder = strings.textEditorPlaceholder;
-  textEditor.setAttribute("aria-label", "Tags text input");
-  editorPane.appendChild(textEditor);
-
-  const splitDivider = document.createElement("div");
-  splitDivider.className = "ts-split-divider";
-  splitDivider.setAttribute("role", "separator");
-  splitDivider.setAttribute("aria-orientation", "horizontal");
-  splitDivider.setAttribute("aria-label", "Resize text editor and tag pills panes");
-  splitDivider.tabIndex = 0;
 
   const pillsPane = document.createElement("div");
   pillsPane.className = "ts-readonly-pills-pane";
@@ -3948,15 +3917,23 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
   pillsContainer.setAttribute("aria-label", "Read-only tag toggles");
   pillsPane.appendChild(pillsContainer);
 
-  splitWrap.appendChild(editorPane);
-  splitWrap.appendChild(splitDivider);
-  splitWrap.appendChild(pillsPane);
-
   const footer = document.createElement("div");
   footer.className = "ts-footer";
 
+  const footerLeft = document.createElement("div");
+  footerLeft.className = "ts-footer-left";
+
   const countsLabel = document.createElement("span");
   countsLabel.className = "ts-footer-counts";
+
+  const linkedBadge = document.createElement("span");
+  linkedBadge.className = "ts-linked-badge";
+  linkedBadge.textContent = strings.readonlyLinkedBadge;
+  linkedBadge.title = strings.readonlyLinkedBadgeTitle;
+  linkedBadge.style.display = "none";
+
+  footerLeft.appendChild(countsLabel);
+  footerLeft.appendChild(linkedBadge);
 
   const footerActions = document.createElement("div");
   footerActions.className = "ts-footer-actions";
@@ -3971,38 +3948,28 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
   footerActions.appendChild(btnCopyActive);
   footerActions.appendChild(btnColors);
 
-  footer.appendChild(countsLabel);
+  footer.appendChild(footerLeft);
   footer.appendChild(footerActions);
 
-  root.appendChild(splitWrap);
+  root.appendChild(pillsPane);
   root.appendChild(footer);
 
+  let disabledValue = "";
+  let executedSourceText = String(node?.properties?.ts_last_source_text ?? "");
   let currentEntries = [];
   let lastRenderedSig = null;
   let lastSerialized = "";
   let activeMenu = null;
   let colorPopoverCleanup = null;
   let copyFeedbackTimer = null;
-  let splitDragCleanup = null;
+  let textInputListenerCleanup = null;
+  let watchedTextInputEl = null;
+  let wrappedTextCb = null;
+  let wrappedDedupeCb = null;
+  let upstreamWatcherCleanup = null;
+  let watchedUpstreamWidget = null;
 
-  const applySplitRatio = (ratio, { persist = false } = {}) => {
-    const clamped = clampSplitRatio(ratio);
-    splitWrap.style.setProperty("--ts-split-ratio", `${(clamped * 100).toFixed(2)}%`);
-    splitDivider.setAttribute("aria-valuenow", String(Math.round(clamped * 100)));
-    if (persist && node) {
-      if (!node.properties || typeof node.properties !== "object") {
-        node.properties = {};
-      }
-      node.properties.ts_split_ratio = Number(clamped.toFixed(4));
-      node.setDirtyCanvas?.(true, false);
-    }
-    return clamped;
-  };
-
-  const getSplitRatio = () => {
-    const prop = node?.properties?.ts_split_ratio;
-    return prop !== undefined ? clampSplitRatio(prop) : DEFAULT_SPLIT_RATIO;
-  };
+  const getTextWidget = () => node?.widgets?.find((item) => item?.name === "text") ?? null;
 
   const getDeduplicateEnabled = () => {
     const w = node?.widgets?.find((item) => item?.name === "deduplicate");
@@ -4012,6 +3979,248 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
   const isPreserveGroupsEnabled = () => {
     const w = node?.widgets?.find((item) => item?.name === "preserve_groups");
     return Boolean(w?.value);
+  };
+
+  const getTextInputLinkId = () => {
+    const inp = node?.inputs?.find((item) => item?.name === "text" || item?.widget?.name === "text");
+    return inp?.link ?? null;
+  };
+
+  const resolveGraphLink = (linkId) => {
+    if (linkId == null) {
+      return null;
+    }
+    const graph = node?.graph || app?.graph;
+    const links = graph?.links;
+    if (!links) {
+      return null;
+    }
+    if (links instanceof Map) {
+      return links.get(linkId) ?? null;
+    }
+    return links[linkId] ?? null;
+  };
+
+  const resolveGraphNodeById = (id) => {
+    const graph = node?.graph || app?.graph;
+    if (!graph) {
+      return null;
+    }
+    if (typeof graph.getNodeById === "function") {
+      return graph.getNodeById(id) ?? null;
+    }
+    return graph._nodes?.find((item) => item?.id === id) ?? null;
+  };
+
+  const isSimpleStringWidget = (w) => {
+    if (!w || typeof w.value !== "string") {
+      return false;
+    }
+    const wType = String(w.type ?? "").toLowerCase();
+    if (wType === "text" || wType === "customtext" || wType === "string") {
+      return true;
+    }
+    const tag = w.inputEl?.tagName;
+    return tag === "TEXTAREA" || tag === "INPUT";
+  };
+
+  const readTagSelectorStaticOutput = (originNode, originSlot) => {
+    const cls = String(originNode?.comfyClass ?? originNode?.type ?? "");
+    if (cls === "TagSelector" || cls === "TagSelectorCLIPTextEncode") {
+      const tagsWidget = originNode.widgets?.find((w) => w?.name === "tags");
+      if (!tagsWidget) {
+        return null;
+      }
+      const rawTags = String(tagsWidget.value ?? "");
+      const modeWidget = originNode.widgets?.find((w) => w?.name === "tab_output_mode");
+      const preserveWidget = originNode.widgets?.find((w) => w?.name === "preserve_groups");
+      const dedupeWidget = originNode.widgets?.find((w) => w?.name === "deduplicate");
+      const preserve = Boolean(preserveWidget?.value);
+      const dedupe = dedupeWidget ? Boolean(dedupeWidget.value) : true;
+      const parsed = parseTabbedTags(rawTags, { preserveGroups: preserve, deduplicate: dedupe });
+      const selectedTabs =
+        modeWidget?.value === "active_tab"
+          ? [parsed.tabs[parsed.activeIndex] ?? { items: [] }]
+          : parsed.tabs;
+      const items = selectedTabs.flatMap((t) => expandTagItems(t.items || []));
+      const isClip = cls === "TagSelectorCLIPTextEncode";
+      const activeSlot = isClip ? 1 : 0;
+      const inactiveSlot = isClip ? 2 : 1;
+      const rawSlot = isClip ? -1 : 2;
+
+      if (originSlot === rawSlot) {
+        return { text: formatTagStates(items, { includeInactive: true, preserveGroups: preserve }), widget: tagsWidget };
+      }
+      if (originSlot === inactiveSlot) {
+        const inactive = items.filter((it) => it.active === false).map((it) => ({ ...it, active: true }));
+        return { text: formatTagStates(inactive, { includeInactive: false, preserveGroups: preserve }), widget: tagsWidget };
+      }
+      if (originSlot === activeSlot) {
+        const active = items.filter((it) => it.active !== false);
+        return { text: formatTagStates(active, { includeInactive: false, preserveGroups: preserve }), widget: tagsWidget };
+      }
+      return null;
+    }
+
+    if (cls === "TagSelectorText" || cls === "TagSelectorTextCLIPTextEncode") {
+      const upstreamTextInp = originNode.inputs?.find((inp) => inp?.name === "text");
+      if (upstreamTextInp?.link != null) {
+        return null;
+      }
+      const textW = originNode.widgets?.find((w) => w?.name === "text");
+      const disabledW = originNode.widgets?.find((w) => w?.name === "disabled_tags");
+      if (!textW) {
+        return null;
+      }
+      const effective = expandTagItems(
+        buildEffectiveReadonlyEntries(String(textW.value ?? ""), String(disabledW?.value ?? "")),
+      );
+      const isClip = cls === "TagSelectorTextCLIPTextEncode";
+      const activeSlot = isClip ? 1 : 0;
+      const inactiveSlot = isClip ? 2 : 1;
+      const rawSlot = isClip ? -1 : 2;
+
+      if (originSlot === rawSlot) {
+        return { text: formatTagStates(effective, { includeInactive: true }), widget: textW };
+      }
+      if (originSlot === inactiveSlot) {
+        const inactive = effective.filter((it) => !it.active).map((it) => ({ ...it, active: true }));
+        return { text: formatTagStates(inactive, { includeInactive: false }), widget: textW };
+      }
+      if (originSlot === activeSlot) {
+        const active = effective.filter((it) => it.active);
+        return { text: formatTagStates(active, { includeInactive: false }), widget: textW };
+      }
+      return null;
+    }
+
+    return null;
+  };
+
+  const tryReadStaticUpstreamText = () => {
+    let linkId = getTextInputLinkId();
+    const visited = new Set();
+    let hops = 0;
+
+    while (linkId != null && hops < 10) {
+      hops += 1;
+      if (visited.has(linkId)) {
+        return null;
+      }
+      visited.add(linkId);
+
+      const link = resolveGraphLink(linkId);
+      if (!link) {
+        return null;
+      }
+      const originNode = resolveGraphNodeById(link.origin_id);
+      if (!originNode) {
+        return null;
+      }
+      const originCls = String(originNode.comfyClass ?? originNode.type ?? "");
+      if (originCls === "Reroute") {
+        linkId = originNode.inputs?.[0]?.link ?? null;
+        continue;
+      }
+
+      const tagSelectorResult = readTagSelectorStaticOutput(originNode, Number(link.origin_slot ?? 0));
+      if (tagSelectorResult !== null) {
+        return tagSelectorResult;
+      }
+
+      const hasAnyConnectedInput = (originNode.inputs || []).some((inp) => inp?.link != null);
+      if (originCls === "PrimitiveNode") {
+        const strWidget = (originNode.widgets || []).find((w) => typeof w?.value === "string");
+        if (strWidget) {
+          return { text: String(strWidget.value ?? ""), widget: strWidget };
+        }
+        return null;
+      }
+
+      if (!hasAnyConnectedInput) {
+        const stringWidgets = (originNode.widgets || []).filter(isSimpleStringWidget);
+        if (stringWidgets.length === 1) {
+          return { text: String(stringWidgets[0].value ?? ""), widget: stringWidgets[0] };
+        }
+      }
+
+      return null;
+    }
+
+    return null;
+  };
+
+  const clearUpstreamWatcher = () => {
+    if (upstreamWatcherCleanup) {
+      upstreamWatcherCleanup();
+      upstreamWatcherCleanup = null;
+    }
+    watchedUpstreamWidget = null;
+  };
+
+  const syncUpstreamWatcher = (upstreamWidget) => {
+    if (!upstreamWidget) {
+      clearUpstreamWatcher();
+      return;
+    }
+    if (watchedUpstreamWidget === upstreamWidget) {
+      return;
+    }
+    clearUpstreamWatcher();
+    watchedUpstreamWidget = upstreamWidget;
+
+    const cleanups = [];
+    const origCb = typeof upstreamWidget.callback === "function" ? upstreamWidget.callback : null;
+    const wrappedCb = function (val, ...rest) {
+      const res = origCb ? origCb.call(this, val, ...rest) : undefined;
+      renderReadonlyPills();
+      return res;
+    };
+    upstreamWidget.callback = wrappedCb;
+    cleanups.push(() => {
+      if (upstreamWidget.callback === wrappedCb) {
+        upstreamWidget.callback = origCb;
+      }
+    });
+
+    const el = upstreamWidget.inputEl;
+    if (el && typeof el.addEventListener === "function") {
+      const onInput = () => renderReadonlyPills();
+      el.addEventListener("input", onInput);
+      cleanups.push(() => el.removeEventListener("input", onInput));
+    }
+
+    upstreamWatcherCleanup = () => {
+      for (const fn of cleanups) {
+        fn();
+      }
+    };
+  };
+
+  const resolveSourceState = () => {
+    const isLinked = getTextInputLinkId() != null;
+    if (!isLinked) {
+      clearUpstreamWatcher();
+      return {
+        isLinked: false,
+        sourceText: String(getTextWidget()?.value ?? ""),
+      };
+    }
+
+    const staticUpstream = tryReadStaticUpstreamText();
+    if (staticUpstream !== null) {
+      syncUpstreamWatcher(staticUpstream.widget ?? null);
+      return {
+        isLinked: true,
+        sourceText: staticUpstream.text,
+      };
+    }
+
+    clearUpstreamWatcher();
+    return {
+      isLinked: true,
+      sourceText: executedSourceText,
+    };
   };
 
   const closeContextMenu = () => {
@@ -4027,8 +4236,9 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
     }
   };
 
-  const buildEntrySignature = (entries) =>
-    entries
+  const buildEntrySignature = (entries, isLinked) => {
+    const header = isLinked ? "L1" : "L0";
+    const body = entries
       .map((entry) => {
         if (entry.isGroup) {
           const subs = entry.tags || [];
@@ -4038,6 +4248,8 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
         return `T:${entry.active ? 1 : 0}:${entry.tag}`;
       })
       .join("\x00");
+    return `${header}|${body}`;
+  };
 
   const getExpandedStats = (entries) => {
     const expanded = expandTagItems(entries);
@@ -4046,23 +4258,23 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
     return { totalCount, activeCount };
   };
 
-  const updateFooter = () => {
+  const updateFooter = (isLinked) => {
     const { totalCount, activeCount } = getExpandedStats(currentEntries);
     const hasAnyActiveEntry = currentEntries.some((entry) => entry.active);
     const hasAnyInactiveEntry = currentEntries.some((entry) => !entry.active);
 
     countsLabel.textContent = strings.countsSingle(activeCount, totalCount);
+    linkedBadge.style.display = isLinked ? "inline-flex" : "none";
     btnEnableAll.disabled = !hasAnyInactiveEntry;
     btnDisableAll.disabled = !hasAnyActiveEntry;
     btnCopyActive.disabled = activeCount === 0;
   };
 
   const notifyValueChange = () => {
-    const next = textEditor.value;
-    if (next !== lastSerialized) {
-      lastSerialized = next;
+    if (disabledValue !== lastSerialized) {
+      lastSerialized = disabledValue;
       if (typeof widget.callback === "function") {
-        widget.callback(next);
+        widget.callback(disabledValue);
       }
       node?.setDirtyCanvas?.(true, false);
     }
@@ -4077,12 +4289,13 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
   };
 
   const renderReadonlyPills = ({ focusIndex = null } = {}) => {
+    const { isLinked, sourceText } = resolveSourceState();
     const dedupe = getDeduplicateEnabled();
-    currentEntries = buildReadonlyTagEntries(textEditor.value, { deduplicate: dedupe });
-    const sig = buildEntrySignature(currentEntries);
+    currentEntries = buildEffectiveReadonlyEntries(sourceText, disabledValue, { deduplicate: dedupe });
+    const sig = buildEntrySignature(currentEntries, isLinked);
 
     if (sig === lastRenderedSig && focusIndex === null) {
-      updateFooter();
+      updateFooter(isLinked);
       return;
     }
     lastRenderedSig = sig;
@@ -4091,10 +4304,10 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
     if (currentEntries.length === 0) {
       const empty = document.createElement("span");
       empty.className = "ts-readonly-empty";
-      empty.textContent = strings.readonlyEmptyHint;
+      empty.textContent = isLinked ? strings.readonlyConnectedEmptyHint : strings.readonlyEmptyHint;
       fragment.appendChild(empty);
       pillsContainer.replaceChildren(fragment);
-      updateFooter();
+      updateFooter(isLinked);
       return;
     }
 
@@ -4146,13 +4359,11 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
         if (!latest) {
           return;
         }
-        const scrollTop = textEditor.scrollTop;
-        const nextText = toggleTagSpansInText(textEditor.value, latest.spans, !latest.active);
-        if (nextText === textEditor.value) {
+        const nextDisabled = toggleOverrideForEntry(disabledValue, latest, !latest.active);
+        if (nextDisabled === disabledValue) {
           return;
         }
-        textEditor.value = nextText;
-        textEditor.scrollTop = scrollTop;
+        disabledValue = nextDisabled;
         const isKeyboardClick = e.detail === 0;
         renderReadonlyPills({ focusIndex: isKeyboardClick ? idx : null });
         notifyValueChange();
@@ -4163,7 +4374,7 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
     });
 
     pillsContainer.replaceChildren(fragment);
-    updateFooter();
+    updateFooter(isLinked);
 
     if (focusIndex !== null && buttons[focusIndex]) {
       buttons[focusIndex].focus({ preventScroll: true });
@@ -4171,17 +4382,14 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
   };
 
   const setAllTagsActive = (targetActive) => {
-    const spans = parseTagSpans(textEditor.value);
-    if (spans.length === 0) {
+    if (currentEntries.length === 0) {
       return;
     }
-    const scrollTop = textEditor.scrollTop;
-    const nextText = toggleTagSpansInText(textEditor.value, spans, targetActive);
-    if (nextText === textEditor.value) {
+    const nextDisabled = setAllOverridesForEntries(disabledValue, currentEntries, targetActive);
+    if (nextDisabled === disabledValue) {
       return;
     }
-    textEditor.value = nextText;
-    textEditor.scrollTop = scrollTop;
+    disabledValue = nextDisabled;
     renderReadonlyPills();
     notifyValueChange();
   };
@@ -4189,28 +4397,43 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
   const copyActiveTags = async () => {
     const preserveGroups = isPreserveGroupsEnabled();
     const dedupe = getDeduplicateEnabled();
-    const parsed = parseTagStates(textEditor.value, {
+    const { sourceText } = resolveSourceState();
+    const parsedTabs = parseTabbedTags(sourceText, {
       preserveGroups,
       deduplicate: dedupe,
     });
-    const expanded = expandTagItems(parsed);
-    const seen = new Set();
-    const activeItems = [];
-    for (const item of expanded) {
-      if (item.active === false) {
-        continue;
-      }
-      const key = normalizeTagKey(item.tag);
-      if (dedupe && seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      activeItems.push({
-        tag: item.tag,
-        active: true,
-        group: preserveGroups ? Number(item.group) || 0 : 0,
-      });
+    const activeByKey = new Map();
+    for (const entry of currentEntries) {
+      activeByKey.set(entry.key, entry.active);
     }
+
+    const activeItems = [];
+    const seen = new Set();
+    for (const tab of parsedTabs.tabs) {
+      const overriddenItems = (tab.items || []).map((item) => {
+        const key = normalizeTagKey(item.tag);
+        if (activeByKey.has(key)) {
+          return { ...item, active: activeByKey.get(key) };
+        }
+        return item;
+      });
+      for (const item of expandTagItems(overriddenItems)) {
+        if (item.active === false) {
+          continue;
+        }
+        const key = normalizeTagKey(item.tag);
+        if (dedupe && seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        activeItems.push({
+          tag: item.tag,
+          active: true,
+          group: preserveGroups ? Number(item.group) || 0 : 0,
+        });
+      }
+    }
+
     const activeStr = formatTagStates(activeItems, {
       includeInactive: false,
       separator: ", ",
@@ -4501,92 +4724,6 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
     colorPopoverCleanup = cleanup;
   };
 
-  textEditor.addEventListener("pointerdown", (e) => {
-    if (e.button !== 1) {
-      e.stopPropagation();
-    }
-  });
-  textEditor.addEventListener("keydown", (e) => e.stopPropagation());
-  textEditor.addEventListener("keyup", (e) => e.stopPropagation());
-  textEditor.addEventListener("input", () => {
-    renderReadonlyPills();
-    notifyValueChange();
-  });
-
-  splitDivider.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) {
-      return;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    splitDragCleanup?.();
-
-    const splitRect = splitWrap.getBoundingClientRect();
-    const totalH = splitRect.height - splitDivider.offsetHeight;
-    if (totalH <= MIN_PANE_HEIGHT_PX * 2) {
-      return;
-    }
-
-    splitDivider.classList.add("ts-split-dragging");
-    try {
-      splitDivider.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore pointer capture errors
-    }
-
-    const updateFromClientY = (clientY, persist) => {
-      const offsetY = clientY - splitRect.top;
-      const minPx = Math.max(MIN_PANE_HEIGHT_PX, totalH * MIN_SPLIT_RATIO);
-      const maxPx = Math.min(totalH - MIN_PANE_HEIGHT_PX, totalH * MAX_SPLIT_RATIO);
-      const clampedPx = Math.max(minPx, Math.min(maxPx, offsetY));
-      applySplitRatio(clampedPx / totalH, { persist });
-    };
-
-    const onMove = (evt) => {
-      updateFromClientY(evt.clientY, false);
-    };
-    const cleanup = (evt, commit) => {
-      window.removeEventListener("pointermove", onMove, true);
-      window.removeEventListener("pointerup", onUp, true);
-      window.removeEventListener("pointercancel", onCancel, true);
-      splitDivider.classList.remove("ts-split-dragging");
-      try {
-        splitDivider.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore
-      }
-      splitDragCleanup = null;
-      if (commit && evt) {
-        updateFromClientY(evt.clientY, true);
-      }
-    };
-    const onUp = (evt) => cleanup(evt, true);
-    const onCancel = () => cleanup(null, false);
-
-    window.addEventListener("pointermove", onMove, true);
-    window.addEventListener("pointerup", onUp, true);
-    window.addEventListener("pointercancel", onCancel, true);
-    splitDragCleanup = () => cleanup(null, false);
-  });
-
-  splitDivider.addEventListener("dblclick", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    applySplitRatio(DEFAULT_SPLIT_RATIO, { persist: true });
-  });
-
-  splitDivider.addEventListener("keydown", (e) => {
-    e.stopPropagation();
-    if (e.key === "ArrowUp") {
-      e.preventDefault();
-      applySplitRatio(getSplitRatio() - 0.05, { persist: true });
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      applySplitRatio(getSplitRatio() + 0.05, { persist: true });
-    }
-  });
-  splitDivider.addEventListener("keyup", (e) => e.stopPropagation());
-
   btnEnableAll.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -4647,34 +4784,59 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
     activeMenu = { cleanup };
   });
 
-  attachWheelZoomHandler(textEditor);
   attachWheelZoomHandler(pillsPane);
   forwardMiddleMouseToCanvas(root);
 
-  const hookDeduplicateWidget = () => {
-    const w = node?.widgets?.find((item) => item?.name === "deduplicate");
-    if (!w || w._tsTextHooked) {
-      return;
+  const hookSiblingWidgets = () => {
+    const textW = getTextWidget();
+    if (textW) {
+      if (textW.callback !== wrappedTextCb) {
+        const origCb = typeof textW.callback === "function" ? textW.callback : null;
+        wrappedTextCb = function (val, ...rest) {
+          const res = origCb ? origCb.call(this, val, ...rest) : undefined;
+          renderReadonlyPills();
+          return res;
+        };
+        textW.callback = wrappedTextCb;
+      }
+      if (textW.inputEl && textW.inputEl !== watchedTextInputEl) {
+        textInputListenerCleanup?.();
+        const el = textW.inputEl;
+        watchedTextInputEl = el;
+        const onInput = () => renderReadonlyPills();
+        el.addEventListener("input", onInput);
+        textInputListenerCleanup = () => {
+          el.removeEventListener("input", onInput);
+          if (watchedTextInputEl === el) {
+            watchedTextInputEl = null;
+          }
+        };
+      }
     }
-    w._tsTextHooked = true;
-    const origCb = typeof w.callback === "function" ? w.callback.bind(w) : null;
-    w.callback = (val, ...rest) => {
-      const res = origCb ? origCb(val, ...rest) : undefined;
-      renderReadonlyPills();
-      return res;
-    };
+
+    const dedupeW = node?.widgets?.find((item) => item?.name === "deduplicate");
+    if (dedupeW && dedupeW.callback !== wrappedDedupeCb) {
+      const origCb = typeof dedupeW.callback === "function" ? dedupeW.callback : null;
+      wrappedDedupeCb = function (val, ...rest) {
+        const res = origCb ? origCb.call(this, val, ...rest) : undefined;
+        renderReadonlyPills();
+        return res;
+      };
+      dedupeW.callback = wrappedDedupeCb;
+    }
   };
 
   const setValue = (value) => {
     const raw = typeof value === "string" ? value : value == null ? "" : String(value);
-    textEditor.value = raw;
+    disabledValue = raw;
     lastSerialized = raw;
     lastRenderedSig = null;
+    hookSiblingWidgets();
     renderReadonlyPills();
   };
 
   const widget = node.addDOMWidget(inputName, "TAG_SELECTOR_TEXT_WIDGET", root, {
-    getValue: () => textEditor.value,
+    getValue: () => disabledValue,
     setValue,
     getMinHeight: () => MIN_TEXT_WIDGET_HEIGHT,
     hideOnZoom: false,
@@ -4682,23 +4844,69 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
     hideInPanel: true,
   });
 
-  widget.serializeValue = () => textEditor.value;
+  widget.serializeValue = () => disabledValue;
+
+  const origTriggerDraw = typeof widget.triggerDraw === "function" ? widget.triggerDraw.bind(widget) : null;
+  widget.triggerDraw = (...args) => {
+    const res = origTriggerDraw ? origTriggerDraw(...args) : undefined;
+    hookSiblingWidgets();
+    renderReadonlyPills();
+    return res;
+  };
 
   applyNodeColors(root, node?.properties?.ts_colors);
-  applySplitRatio(getSplitRatio(), { persist: false });
   if (typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(() => hookDeduplicateWidget());
+    requestAnimationFrame(() => {
+      hookSiblingWidgets();
+      renderReadonlyPills();
+    });
   }
 
-  if (node && !node._tsTextConfigureHooked) {
-    node._tsTextConfigureHooked = true;
-    const origOnConfigure = typeof node.onConfigure === "function" ? node.onConfigure.bind(node) : null;
+  if (node && !node._tsTextHooksInstalled) {
+    node._tsTextHooksInstalled = true;
+
+    const origOnConfigure = typeof node.onConfigure === "function" ? node.onConfigure : null;
     node.onConfigure = function (info) {
-      const res = origOnConfigure ? origOnConfigure(info) : undefined;
+      const res = origOnConfigure ? origOnConfigure.call(this, info) : undefined;
+      executedSourceText = String(node?.properties?.ts_last_source_text ?? "");
       applyNodeColors(root, node?.properties?.ts_colors);
-      applySplitRatio(getSplitRatio(), { persist: false });
-      hookDeduplicateWidget();
+      hookSiblingWidgets();
+      lastRenderedSig = null;
       renderReadonlyPills();
+      return res;
+    };
+
+    const origOnGraphConfigured =
+      typeof node.onGraphConfigured === "function" ? node.onGraphConfigured : null;
+    node.onGraphConfigured = function (...args) {
+      const res = origOnGraphConfigured ? origOnGraphConfigured.apply(this, args) : undefined;
+      hookSiblingWidgets();
+      lastRenderedSig = null;
+      renderReadonlyPills();
+      return res;
+    };
+
+    const origOnConnectionsChange =
+      typeof node.onConnectionsChange === "function" ? node.onConnectionsChange : null;
+    node.onConnectionsChange = function (...args) {
+      const res = origOnConnectionsChange ? origOnConnectionsChange.apply(this, args) : undefined;
+      lastRenderedSig = null;
+      renderReadonlyPills();
+      return res;
+    };
+
+    const origOnExecuted = typeof node.onExecuted === "function" ? node.onExecuted : null;
+    node.onExecuted = function (message, ...rest) {
+      const res = origOnExecuted ? origOnExecuted.call(this, message, ...rest) : undefined;
+      if (Array.isArray(message?.source_text)) {
+        executedSourceText = String(message.source_text[0] ?? "");
+        if (!node.properties || typeof node.properties !== "object") {
+          node.properties = {};
+        }
+        node.properties.ts_last_source_text = executedSourceText;
+        lastRenderedSig = null;
+        renderReadonlyPills();
+      }
       return res;
     };
   }
@@ -4707,7 +4915,11 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
   widget.onRemove = () => {
     closeContextMenu();
     closeColorPopover({ restoreFocus: false });
-    splitDragCleanup?.();
+    clearUpstreamWatcher();
+    if (textInputListenerCleanup) {
+      textInputListenerCleanup();
+      textInputListenerCleanup = null;
+    }
     if (copyFeedbackTimer) {
       clearTimeout(copyFeedbackTimer);
       copyFeedbackTimer = null;
@@ -4721,7 +4933,7 @@ function createTagSelectorTextWidget(node, inputName, inputData) {
   return {
     widget,
     minWidth: 340,
-    minHeight: 225,
+    minHeight: 130,
   };
 }
 

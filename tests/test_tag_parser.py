@@ -369,35 +369,64 @@ class TagSelectorNodesTests(unittest.TestCase):
         self.assertEqual(ca, "anime")
         self.assertEqual(ci, "sketch")
 
-    def test_tag_selector_text_node_input_types_and_execution(self):
-        for cls in (nodes_mod.TagSelectorTextNode, nodes_mod.TagSelectorTextCLIPTextEncode):
-            info = cls.INPUT_TYPES()
-            self.assertEqual(info["required"]["tags"][1]["widgetType"], "TAG_SELECTOR_TEXT_WIDGET")
-            self.assertNotIn("tab_output_mode", info["optional"])
+    def test_parse_and_apply_disabled_overrides_and_process_tag_selector_text(self):
+        disabled, enabled = tag_parser.parse_disabled_overrides("horns, ~wings, +red_eyes, +horns, -ignored")
+        self.assertEqual(disabled, {"wings", "-ignored"})
+        self.assertEqual(enabled, {"red eyes", "horns"})
 
-        node = nodes_mod.TagSelectorTextNode()
-        active, inactive, raw = node.select_tags(
-            tags="1girl, ~horns, blue_eyes, BLUE EYES\n\nscarf, ~wings",
+        active, inactive, raw = tag_parser.process_tag_selector_text(
+            "1girl, ~horns, blue_eyes, BLUE EYES\n\nscarf, ~wings, <<Outfit:: dress, ~hat>>",
+            disabled_tags="blue eyes, +horns, <<Outfit:: dress, ~hat>>",
             prefix="masterpiece",
             suffix="best quality",
             separator=" | ",
             preserve_groups=True,
             deduplicate=True,
         )
-        self.assertEqual(active, "masterpiece\n\n1girl | blue_eyes\n\nscarf\n\nbest quality")
-        self.assertEqual(inactive, "horns\n\nwings")
-        self.assertEqual(raw, "1girl, ~horns, blue_eyes\n\nscarf, ~wings")
+        self.assertEqual(active, "masterpiece\n\n1girl | horns\n\nscarf\n\nbest quality")
+        self.assertEqual(inactive, "blue_eyes\n\nwings | dress | hat")
+        self.assertEqual(raw, "1girl, horns, ~blue_eyes\n\nscarf, ~wings, ~dress, ~hat")
 
-        active_no_dedupe, _, _ = node.select_tags(
-            tags="1girl, 1girl",
+    def test_tag_selector_text_node_input_types_and_execution(self):
+        for cls in (nodes_mod.TagSelectorTextNode, nodes_mod.TagSelectorTextCLIPTextEncode):
+            info = cls.INPUT_TYPES()
+            self.assertEqual(info["required"]["text"][0], "STRING")
+            self.assertTrue(info["required"]["text"][1]["multiline"])
+            self.assertFalse(info["required"]["text"][1].get("socketless", False))
+            self.assertEqual(info["required"]["disabled_tags"][1]["widgetType"], "TAG_SELECTOR_TEXT_WIDGET")
+            self.assertTrue(info["required"]["disabled_tags"][1]["socketless"])
+            self.assertNotIn("tab_output_mode", info["optional"])
+
+        node = nodes_mod.TagSelectorTextNode()
+        out = node.select_tags(
+            text="1girl, ~horns, blue_eyes, BLUE EYES\n\nscarf, ~wings",
+            disabled_tags="blue eyes, +horns",
+            prefix="masterpiece",
+            suffix="best quality",
+            separator=" | ",
+            preserve_groups=True,
+            deduplicate=True,
+        )
+        self.assertEqual(
+            out["ui"],
+            {"source_text": ["1girl, ~horns, blue_eyes, BLUE EYES\n\nscarf, ~wings"]},
+        )
+        active, inactive, raw = out["result"]
+        self.assertEqual(active, "masterpiece\n\n1girl | horns\n\nscarf\n\nbest quality")
+        self.assertEqual(inactive, "blue_eyes\n\nwings")
+        self.assertEqual(raw, "1girl, horns, ~blue_eyes\n\nscarf, ~wings")
+
+        out_no_dedupe = node.select_tags(
+            text="1girl, 1girl",
+            disabled_tags="",
             deduplicate=False,
         )
-        self.assertEqual(active_no_dedupe, "1girl, 1girl")
+        self.assertEqual(out_no_dedupe["result"][0], "1girl, 1girl")
 
     def test_tag_selector_text_clip_encode_node(self):
         node = nodes_mod.TagSelectorTextCLIPTextEncode()
         with self.assertRaises(RuntimeError):
-            node.encode(clip=None, tags="1girl")
+            node.encode(clip=None, text="1girl")
 
         class FakeClip:
             def __init__(self):
@@ -411,16 +440,19 @@ class TagSelectorNodesTests(unittest.TestCase):
                 return ("COND", tokens)
 
         fake_clip = FakeClip()
-        cond, active, inactive = node.encode(
+        out = node.encode(
             clip=fake_clip,
-            tags="1girl, ~horns, blue eyes",
+            text="1girl, ~horns, blue eyes, glasses",
+            disabled_tags="glasses, +horns",
             prefix="masterpiece",
             suffix="best quality",
         )
-        self.assertEqual(fake_clip.tokenized_text, "masterpiece, 1girl, blue eyes, best quality")
-        self.assertEqual(cond, ("COND", ["TOK", "masterpiece, 1girl, blue eyes, best quality"]))
-        self.assertEqual(active, "masterpiece, 1girl, blue eyes, best quality")
-        self.assertEqual(inactive, "horns")
+        self.assertEqual(out["ui"], {"source_text": ["1girl, ~horns, blue eyes, glasses"]})
+        cond, active, inactive = out["result"]
+        self.assertEqual(fake_clip.tokenized_text, "masterpiece, 1girl, horns, blue eyes, best quality")
+        self.assertEqual(cond, ("COND", ["TOK", "masterpiece, 1girl, horns, blue eyes, best quality"]))
+        self.assertEqual(active, "masterpiece, 1girl, horns, blue eyes, best quality")
+        self.assertEqual(inactive, "glasses")
 
 
 if __name__ == "__main__":

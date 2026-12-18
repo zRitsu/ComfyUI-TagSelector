@@ -592,28 +592,64 @@ def format_tabbed_tags(
     return "\n".join(lines)
 
 
-def process_tag_selector(
-    tags: str = "",
+def parse_disabled_overrides(disabled_tags: str) -> tuple[set[str], set[str]]:
+    """Parse override tokens into (force_disabled_keys, force_enabled_keys)."""
+    force_disabled: set[str] = set()
+    force_enabled: set[str] = set()
+    raw_text = str(disabled_tags or "")
+    if not raw_text.strip():
+        return force_disabled, force_enabled
+
+    for line in raw_text.splitlines():
+        for part in split_top_level_commas(line):
+            token = str(part or "").strip()
+            if not token:
+                continue
+            if token.startswith("+"):
+                clean = token.lstrip("+").strip()
+                if clean:
+                    key = normalize_tag_key(clean)
+                    force_enabled.add(key)
+                    force_disabled.discard(key)
+            else:
+                clean, _ = strip_tag_token(token)
+                if clean:
+                    key = normalize_tag_key(clean)
+                    force_disabled.add(key)
+                    force_enabled.discard(key)
+
+    return force_disabled, force_enabled
+
+
+def apply_disabled_overrides(items: list[dict], disabled_tags: str) -> list[dict]:
+    """Return a shallow copy of ``items`` with active flags overridden by ``disabled_tags``."""
+    force_disabled, force_enabled = parse_disabled_overrides(disabled_tags)
+    if not force_disabled and not force_enabled:
+        return [dict(item) for item in (items or [])]
+
+    updated: list[dict] = []
+    for item in items or []:
+        copy_item = dict(item)
+        key = normalize_tag_key(copy_item.get("tag", ""))
+        if key in force_disabled:
+            copy_item["active"] = False
+        elif key in force_enabled:
+            copy_item["active"] = True
+        updated.append(copy_item)
+    return updated
+
+
+def _process_selected_tabs(
+    selected_tabs: list[dict],
     *,
     prefix: str = "",
     suffix: str = "",
     separator: str = ", ",
     preserve_groups: bool = False,
     deduplicate: bool = True,
-    tab_output_mode: str = "all_tabs",
 ) -> tuple[str, str, str]:
-    """Process tag selector raw text and optional prefix/suffix into (active, inactive, raw)."""
+    """Expand and format selected tabs plus optional prefix/suffix into (active, inactive, raw)."""
     sep = ", " if separator is None else str(separator)
-    parsed_tabs = parse_tabbed_tags(
-        tags or "",
-        preserve_groups=preserve_groups,
-        deduplicate=deduplicate,
-    )
-    selected_tabs = (
-        [parsed_tabs["tabs"][parsed_tabs["active_index"]]]
-        if tab_output_mode == "active_tab"
-        else parsed_tabs["tabs"]
-    )
 
     tag_items: list[dict] = []
     seen_tags: set[str] = set()
@@ -697,3 +733,67 @@ def process_tag_selector(
     )
 
     return active_tags, inactive_tags, all_tags_raw
+
+
+def process_tag_selector(
+    tags: str = "",
+    *,
+    prefix: str = "",
+    suffix: str = "",
+    separator: str = ", ",
+    preserve_groups: bool = False,
+    deduplicate: bool = True,
+    tab_output_mode: str = "all_tabs",
+) -> tuple[str, str, str]:
+    """Process tag selector raw text and optional prefix/suffix into (active, inactive, raw)."""
+    parsed_tabs = parse_tabbed_tags(
+        tags or "",
+        preserve_groups=preserve_groups,
+        deduplicate=deduplicate,
+    )
+    selected_tabs = (
+        [parsed_tabs["tabs"][parsed_tabs["active_index"]]]
+        if tab_output_mode == "active_tab"
+        else parsed_tabs["tabs"]
+    )
+    return _process_selected_tabs(
+        selected_tabs,
+        prefix=prefix,
+        suffix=suffix,
+        separator=separator,
+        preserve_groups=preserve_groups,
+        deduplicate=deduplicate,
+    )
+
+
+def process_tag_selector_text(
+    text: str = "",
+    *,
+    disabled_tags: str = "",
+    prefix: str = "",
+    suffix: str = "",
+    separator: str = ", ",
+    preserve_groups: bool = False,
+    deduplicate: bool = True,
+) -> tuple[str, str, str]:
+    """Process source text and read-only override tokens into (active, inactive, raw)."""
+    parsed_tabs = parse_tabbed_tags(
+        text or "",
+        preserve_groups=preserve_groups,
+        deduplicate=deduplicate,
+    )
+    selected_tabs = [
+        {
+            "name": tab.get("name", DEFAULT_TAB_NAME),
+            "items": apply_disabled_overrides(tab.get("items", []), disabled_tags),
+        }
+        for tab in parsed_tabs["tabs"]
+    ]
+    return _process_selected_tabs(
+        selected_tabs,
+        prefix=prefix,
+        suffix=suffix,
+        separator=separator,
+        preserve_groups=preserve_groups,
+        deduplicate=deduplicate,
+    )

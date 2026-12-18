@@ -1082,3 +1082,187 @@ export function toggleTagSpansInText(text, spans, targetActive) {
 
   return out;
 }
+
+/**
+ * Parse serialized override tokens from disabled_tags into ordered tokens plus lookup sets.
+ * Tokens prefixed with '+' force-enable an upstream '~tag'; plain or '~' tokens force-disable.
+ * @param {string} disabledTags
+ * @returns {{ tokens: Array<{ key: string, tag: string, mode: "disable"|"enable" }>, disabledKeys: Set<string>, enabledKeys: Set<string> }}
+ */
+export function parseDisabledOverrides(disabledTags) {
+  const raw = String(disabledTags ?? "");
+  const tokens = [];
+  const idxByKey = new Map();
+  const disabledKeys = new Set();
+  const enabledKeys = new Set();
+
+  if (!raw.trim()) {
+    return { tokens, disabledKeys, enabledKeys };
+  }
+
+  for (const line of raw.split(/\r?\n/)) {
+    for (const part of splitTopLevelCommas(line)) {
+      const trimmed = String(part ?? "").trim();
+      if (!trimmed) {
+        continue;
+      }
+      let mode = "disable";
+      let clean = "";
+      if (trimmed.startsWith("+")) {
+        clean = trimmed.replace(/^\++/, "").trim();
+        mode = "enable";
+      } else {
+        clean = stripTagToken(trimmed).tag;
+      }
+      if (!clean) {
+        continue;
+      }
+      const key = normalizeTagKey(clean);
+      const entry = { key, tag: clean, mode };
+      if (idxByKey.has(key)) {
+        tokens[idxByKey.get(key)] = entry;
+      } else {
+        idxByKey.set(key, tokens.length);
+        tokens.push(entry);
+      }
+      if (mode === "enable") {
+        enabledKeys.add(key);
+        disabledKeys.delete(key);
+      } else {
+        disabledKeys.add(key);
+        enabledKeys.delete(key);
+      }
+    }
+  }
+
+  return { tokens, disabledKeys, enabledKeys };
+}
+
+/**
+ * Format override token records back into a comma-separated override string.
+ * @param {Array<{ tag: string, mode: "disable"|"enable" }>} tokens
+ * @returns {string}
+ */
+export function formatDisabledOverrides(tokens) {
+  if (!Array.isArray(tokens) || tokens.length === 0) {
+    return "";
+  }
+  const out = [];
+  for (const tok of tokens) {
+    const clean = String(tok?.tag ?? "").trim();
+    if (!clean) {
+      continue;
+    }
+    out.push(tok.mode === "enable" ? `+${clean}` : clean);
+  }
+  return out.join(", ");
+}
+
+/**
+ * Build effective read-only pill entries by combining source text with disabled_tags overrides.
+ * @param {string} sourceText
+ * @param {string} disabledTags
+ * @param {{ deduplicate?: boolean }} [options]
+ * @returns {Array<{ tag: string, key: string, sourceActive: boolean, active: boolean, spans: Array<object>, isGroup?: boolean, name?: string, tags?: Array<{ tag: string, active: boolean }> }>}
+ */
+export function buildEffectiveReadonlyEntries(sourceText, disabledTags, options = {}) {
+  const entries = buildReadonlyTagEntries(sourceText, options);
+  const { disabledKeys, enabledKeys } = parseDisabledOverrides(disabledTags);
+
+  return entries.map((entry) => {
+    const key = normalizeTagKey(entry.tag);
+    const sourceActive = Boolean(entry.active);
+    let active = sourceActive;
+    if (disabledKeys.has(key)) {
+      active = false;
+    } else if (enabledKeys.has(key)) {
+      active = true;
+    }
+    return {
+      ...entry,
+      key,
+      sourceActive,
+      active,
+    };
+  });
+}
+
+/**
+ * Return updated disabled_tags string after toggling a single entry to targetActive.
+ * @param {string} disabledTags
+ * @param {{ key?: string, tag: string, sourceActive: boolean }} entry
+ * @param {boolean} targetActive
+ * @returns {string}
+ */
+export function toggleOverrideForEntry(disabledTags, entry, targetActive) {
+  if (!entry || !entry.tag) {
+    return String(disabledTags ?? "");
+  }
+  const key = entry.key || normalizeTagKey(entry.tag);
+  const wantActive = Boolean(targetActive);
+  const { tokens } = parseDisabledOverrides(disabledTags);
+  const nextTokens = tokens.filter((tok) => tok.key !== key);
+
+  if (wantActive !== Boolean(entry.sourceActive)) {
+    nextTokens.push({
+      key,
+      tag: entry.tag,
+      mode: wantActive ? "enable" : "disable",
+    });
+  }
+
+  return formatDisabledOverrides(nextTokens);
+}
+
+/**
+ * Return updated disabled_tags string after setting all entries to targetActive.
+ * @param {string} disabledTags
+ * @param {Array<{ key?: string, tag: string, sourceActive: boolean }>} entries
+ * @param {boolean} targetActive
+ * @returns {string}
+ */
+export function setAllOverridesForEntries(disabledTags, entries, targetActive) {
+  const wantActive = Boolean(targetActive);
+  const { tokens } = parseDisabledOverrides(disabledTags);
+  const entryKeys = new Set();
+
+  for (const entry of entries || []) {
+    if (entry?.tag) {
+      entryKeys.add(entry.key || normalizeTagKey(entry.tag));
+    }
+  }
+
+  const nextTokens = tokens.filter((tok) => {
+    if (entryKeys.has(tok.key)) {
+      return false;
+    }
+    if (wantActive && tok.mode === "disable") {
+      return false;
+    }
+    if (!wantActive && tok.mode === "enable") {
+      return false;
+    }
+    return true;
+  });
+
+  const seen = new Set();
+  for (const entry of entries || []) {
+    if (!entry?.tag) {
+      continue;
+    }
+    const key = entry.key || normalizeTagKey(entry.tag);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    if (wantActive !== Boolean(entry.sourceActive)) {
+      nextTokens.push({
+        key,
+        tag: entry.tag,
+        mode: wantActive ? "enable" : "disable",
+      });
+    }
+  }
+
+  return formatDisabledOverrides(nextTokens);
+}

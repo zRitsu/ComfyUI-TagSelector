@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .tag_parser import process_tag_selector
+from .tag_parser import process_tag_selector, process_tag_selector_text
 
 
 def _common_optional_inputs() -> dict[str, Any]:
@@ -92,15 +92,27 @@ def _shared_text_input_types(*, with_clip: bool) -> dict[str, Any]:
             "CLIP",
             {"tooltip": "The CLIP model used for encoding the active tags."},
         )
-    required["tags"] = (
+    required["text"] = (
         "STRING",
         {
             "default": "",
             "multiline": True,
+            "tooltip": (
+                "Text/tags source. Type tags directly here, or connect any upstream "
+                "STRING output to populate the read-only tag toggles below."
+            ),
+        },
+    )
+    required["disabled_tags"] = (
+        "STRING",
+        {
+            "default": "",
+            "multiline": False,
+            "socketless": True,
             "widgetType": "TAG_SELECTOR_TEXT_WIDGET",
             "tooltip": (
-                "Text-first tag selector. Type or paste tags separated by commas; "
-                "read-only tag pills appear below for quick enable/disable (~tag) toggling."
+                "Read-only tag toggles derived from the text input above. "
+                "Click pills to enable/disable tags without modifying the source text."
             ),
         },
     )
@@ -209,12 +221,12 @@ class TagSelectorCLIPTextEncode:
 
 
 class TagSelectorTextNode:
-    """Text-first tag selector with live read-only toggleable tag pills below the editor."""
+    """Text-first tag selector with connectable text input and read-only toggleable pills."""
 
     CATEGORY = "Tag Selector"
     DESCRIPTION = (
-        "Text-first tag selector. Type or paste tags freely in the text box above "
-        "and enable/disable (~) them via read-only tag pills below."
+        "Text-first tag selector. Type tags directly or connect another STRING node "
+        "into 'text', then enable/disable tags via the read-only pills below."
     )
     SEARCH_ALIASES = [
         "tags",
@@ -242,30 +254,36 @@ class TagSelectorTextNode:
 
     def select_tags(
         self,
-        tags: str = "",
+        text: str = "",
+        disabled_tags: str = "",
         prefix: str = "",
         suffix: str = "",
         separator: str = ", ",
         preserve_groups: bool = False,
         deduplicate: bool = True,
-    ) -> tuple[str, str, str]:
-        return process_tag_selector(
-            tags,
+    ) -> dict[str, Any]:
+        active_tags, inactive_tags, all_tags_raw = process_tag_selector_text(
+            text,
+            disabled_tags=disabled_tags,
             prefix=prefix,
             suffix=suffix,
             separator=separator,
             preserve_groups=preserve_groups,
             deduplicate=deduplicate,
         )
+        return {
+            "ui": {"source_text": [str(text or "")]},
+            "result": (active_tags, inactive_tags, all_tags_raw),
+        }
 
 
 class TagSelectorTextCLIPTextEncode:
-    """Text-first tag selector with read-only toggleable pills that encodes active tags into CLIP conditioning."""
+    """Text-first tag selector (type or connect a STRING source) that encodes active tags into CLIP conditioning."""
 
     CATEGORY = "Tag Selector"
     DESCRIPTION = (
-        "Text-first tag selector with read-only toggleable tag pills that directly "
-        "encodes active tags into CLIP conditioning."
+        "Text-first tag selector (type or connect a STRING source) with read-only "
+        "tag toggles that directly encodes active tags into CLIP conditioning."
     )
     SEARCH_ALIASES = [
         "tags",
@@ -295,13 +313,14 @@ class TagSelectorTextCLIPTextEncode:
     def encode(
         self,
         clip: Any,
-        tags: str = "",
+        text: str = "",
+        disabled_tags: str = "",
         prefix: str = "",
         suffix: str = "",
         separator: str = ", ",
         preserve_groups: bool = False,
         deduplicate: bool = True,
-    ) -> tuple[Any, str, str]:
+    ) -> dict[str, Any]:
         if clip is None:
             raise RuntimeError(
                 "ERROR: clip input is invalid: None\n\n"
@@ -309,8 +328,9 @@ class TagSelectorTextCLIPTextEncode:
                 "contain a valid clip or text encoder model."
             )
 
-        active_tags, inactive_tags, _ = process_tag_selector(
-            tags,
+        active_tags, inactive_tags, _ = process_tag_selector_text(
+            text,
+            disabled_tags=disabled_tags,
             prefix=prefix,
             suffix=suffix,
             separator=separator,
@@ -318,4 +338,7 @@ class TagSelectorTextCLIPTextEncode:
             deduplicate=deduplicate,
         )
         tokens = clip.tokenize(active_tags)
-        return (clip.encode_from_tokens_scheduled(tokens), active_tags, inactive_tags)
+        return {
+            "ui": {"source_text": [str(text or "")]},
+            "result": (clip.encode_from_tokens_scheduled(tokens), active_tags, inactive_tags),
+        }
