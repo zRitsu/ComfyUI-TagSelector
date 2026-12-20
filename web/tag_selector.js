@@ -31,7 +31,7 @@ import {
 } from "./tag_theme.js";
 
 const STYLESHEET_ID = "comfyui-tag-selector-styles";
-const CSS_URL = new URL("./tag_selector.css?v=3", import.meta.url).href;
+const CSS_URL = new URL("./tag_selector.css?v=4", import.meta.url).href;
 const MIN_WIDGET_HEIGHT = 160;
 const DRAG_THRESHOLD_PX = 5;
 const RESERVED_TAB_INPUT_NAMES = new Set([
@@ -357,6 +357,8 @@ const STRINGS = {
   tabMenuRename: "Rename tab",
   tabMenuDuplicate: "Duplicate tab",
   tabMenuLinkInput: "Node text input",
+  tabMenuLockInput: "Lock node input",
+  menuLockActiveTabInput: "Lock current tab input",
   tabMenuColors: "Tab colors…",
   tabMenuRandomizeColor: "Randomize tab color",
   tabMenuEnableAll: "Enable all in tab",
@@ -686,7 +688,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   root.appendChild(liveRegion);
 
   let rawMode = false;
-  let tabs = [{ id: nextTabId(), name: DEFAULT_TAB_NAME, items: [], colors: null, inputName: null }];
+  let tabs = [{ id: nextTabId(), name: DEFAULT_TAB_NAME, items: [], colors: null, inputName: null, inputLocked: false }];
   let selectedTabIndex = 0;
   let tabElements = [];
   let pills = []; // Array<{ el, labelEl, editEl, removeBtn, tag, active, group, editing }>
@@ -853,7 +855,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
     if (!node) {
       return;
     }
-    const list = tabs.map((tab) => (tab.inputName ? { name: tab.inputName } : null));
+    const list = tabs.map((tab) =>
+      tab.inputName ? { name: tab.inputName, locked: Boolean(tab.inputLocked) } : null,
+    );
     const hasAny = list.some((entry) => entry !== null);
     const hasEnabledFlag = typeof node?.properties?.ts_tab_inputs_enabled === "boolean";
     if (!node.properties || typeof node.properties !== "object") {
@@ -888,7 +892,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   };
 
   const applyIncomingTextToTab = (tab, incomingText) => {
-    if (!tab) {
+    if (!tab || tab.inputLocked) {
       return;
     }
     const text = String(incomingText ?? "");
@@ -922,6 +926,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
   const syncUpstreamWatcherForTab = (tab, { pullInitial = false } = {}) => {
     if (!tab) {
+      return;
+    }
+    if (tab.inputLocked) {
+      clearTabInputWatcher(tab.id);
       return;
     }
     const inp = findNodeInputForTab(tab);
@@ -1030,7 +1038,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   };
 
   const writeTabBackToUpstream = (tab) => {
-    if (!tab || syncing || syncingFromUpstream || writingBackToUpstream) {
+    if (!tab || tab.inputLocked || syncing || syncingFromUpstream || writingBackToUpstream) {
       return;
     }
     const inp = findNodeInputForTab(tab);
@@ -1130,6 +1138,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       node.removeInput(idx);
     }
     tab.inputName = null;
+    tab.inputLocked = false;
     syncTabInputsToProperties();
     node?.setDirtyCanvas?.(true, true);
   };
@@ -1142,6 +1151,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       const entry = saved[idx];
       if (entry && typeof entry.name === "string" && entry.name.trim()) {
         tab.inputName = entry.name.trim();
+        tab.inputLocked = Boolean(tab.inputLocked || entry.locked);
         findNodeInputForTab(tab);
       } else if (tab.inputName) {
         findNodeInputForTab(tab);
@@ -1169,6 +1179,22 @@ function createTagSelectorWidget(node, inputName, inputData) {
       node?.setDirtyCanvas?.(true, true);
       node?.graph?.setDirtyCanvas?.(true, true);
     }
+  };
+
+  const toggleTabInputLock = (idx) => {
+    const tab = tabs[idx];
+    if (!tab || !tab.inputName || !findNodeInputForTab(tab)) {
+      return;
+    }
+    tab.inputLocked = !tab.inputLocked;
+    if (tab.inputLocked) {
+      clearTabInputWatcher(tab.id);
+    } else {
+      syncUpstreamWatcherForTab(tab, { pullInitial: true });
+    }
+    syncTabInputsToProperties();
+    renderTabBar();
+    notifyValueChange({ fromUpstream: true });
   };
 
   const toggleTabNodeInput = (idx) => {
@@ -1405,6 +1431,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     return tabs.map((tab, idx) => ({
       name: tab.name,
       items: idx === selectedTabIndex ? liveItems : tab.items,
+      inputLocked: Boolean(tab.inputLocked),
     }));
   };
 
@@ -3215,6 +3242,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       items: source.items.map((it) => ({ ...it })),
       colors: source.colors ? { ...source.colors } : null,
       inputName: null,
+      inputLocked: Boolean(source.inputLocked),
     };
     tabs.splice(idx + 1, 0, cloned);
     selectedTabIndex = idx + 1;
@@ -3260,6 +3288,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       return;
     }
     const dotEl = tabEl.querySelector(".ts-tab-dot");
+    const linkBadgeEl = tabEl.querySelector(".ts-tab-link-badge");
     const labelEl = tabEl.querySelector(".ts-tab-label");
     const countEl = tabEl.querySelector(".ts-tab-count");
     const closeBtn = tabEl.querySelector(".ts-tab-close");
@@ -3278,6 +3307,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
     if (dotEl) {
       dotEl.style.display = "none";
+    }
+    if (linkBadgeEl) {
+      linkBadgeEl.style.display = "none";
     }
     labelEl.style.display = "none";
     if (countEl) {
@@ -3299,6 +3331,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
       editEl.remove();
       if (dotEl) {
         dotEl.style.display = "";
+      }
+      if (linkBadgeEl) {
+        linkBadgeEl.style.display = "";
       }
       labelEl.style.display = "";
       if (countEl) {
@@ -3353,7 +3388,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       const used = tabs.map((t) => t.colors?.activeBg).filter(Boolean);
       initialColors = pickRandomTabColor(used);
     }
-    const created = { id: nextTabId(), name: candidate, items: [], colors: initialColors, inputName: null };
+    const created = { id: nextTabId(), name: candidate, items: [], colors: initialColors, inputName: null, inputLocked: false };
     tabs.push(created);
     selectedTabIndex = tabs.length - 1;
     if (getAutoTabInputsEnabled()) {
@@ -3433,6 +3468,12 @@ function createTagSelectorWidget(node, inputName, inputData) {
           onClick: () => toggleTabNodeInput(idx),
         },
         {
+          label: strings.tabMenuLockInput,
+          checked: Boolean(tab.inputLocked),
+          disabled: !(tab.inputName && findNodeInputForTab(tab)),
+          onClick: () => toggleTabInputLock(idx),
+        },
+        {
           label: strings.tabMenuColors,
           onClick: () => openColorPopover({ initialScope: "tab", targetTabIndex: idx }),
         },
@@ -3505,13 +3546,34 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
       if (tab.inputName && findNodeInputForTab(tab)) {
         const linked = isTabInputConnected(tab);
+        const locked = Boolean(tab.inputLocked);
         const linkBadge = document.createElement("span");
-        linkBadge.className = linked
-          ? "ts-tab-link-badge ts-tab-link-badge--connected"
-          : "ts-tab-link-badge";
-        linkBadge.textContent = "⇄";
-        linkBadge.title = `Node input: ${tab.inputName}${linked ? " (connected)" : ""}`;
-        linkBadge.setAttribute("aria-hidden", "true");
+        linkBadge.setAttribute("role", "button");
+        linkBadge.tabIndex = -1;
+        if (locked) {
+          linkBadge.className = "ts-tab-link-badge ts-tab-link-badge--locked";
+          linkBadge.textContent = "🔒";
+          linkBadge.title = `Node input locked (ignoring '${tab.inputName}') — Click to unlock`;
+          linkBadge.setAttribute("aria-label", linkBadge.title);
+          linkBadge.setAttribute("aria-pressed", "true");
+        } else {
+          linkBadge.className = linked
+            ? "ts-tab-link-badge ts-tab-link-badge--connected"
+            : "ts-tab-link-badge";
+          linkBadge.textContent = "⇄";
+          linkBadge.title = linked
+            ? `Node input: ${tab.inputName} (connected) — Click to lock & ignore input`
+            : `Node input: ${tab.inputName} — Click to lock input`;
+          linkBadge.setAttribute("aria-label", linkBadge.title);
+          linkBadge.setAttribute("aria-pressed", "false");
+        }
+        linkBadge.addEventListener("pointerdown", (e) => e.stopPropagation());
+        linkBadge.addEventListener("dblclick", (e) => e.stopPropagation());
+        linkBadge.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleTabInputLock(idx);
+        });
         tabEl.appendChild(linkBadge);
       }
 
@@ -3546,7 +3608,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
         if (e.button !== 0 || tabEl.dataset.editing === "true" || activeTabDrag) {
           return;
         }
-        if (e.target && e.target.classList?.contains("ts-tab-close")) {
+        if (
+          e.target &&
+          (e.target.classList?.contains("ts-tab-close") || e.target.classList?.contains("ts-tab-link-badge"))
+        ) {
           return;
         }
         e.stopPropagation();
@@ -3686,7 +3751,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
       });
 
       tabEl.addEventListener("dblclick", (e) => {
-        if (e.target && e.target.classList?.contains("ts-tab-close")) {
+        if (
+          e.target &&
+          (e.target.classList?.contains("ts-tab-close") || e.target.classList?.contains("ts-tab-link-badge"))
+        ) {
           return;
         }
         e.preventDefault();
@@ -4417,6 +4485,12 @@ function createTagSelectorWidget(node, inputName, inputData) {
         onClick: () => setAutoTabInputsEnabled(!getAutoTabInputsEnabled()),
       },
       {
+        label: strings.menuLockActiveTabInput,
+        checked: Boolean(tabs[selectedTabIndex]?.inputLocked),
+        disabled: !(tabs[selectedTabIndex]?.inputName && findNodeInputForTab(tabs[selectedTabIndex])),
+        onClick: () => toggleTabInputLock(selectedTabIndex),
+      },
+      {
         label: strings.menuOutputAllTabs,
         checked: outputMode === "all_tabs",
         onClick: () => setTabOutputMode("all_tabs"),
@@ -4546,9 +4620,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
         items: tab.items || [],
         colors: null,
         inputName: null,
+        inputLocked: Boolean(tab.inputLocked),
       }));
       if (tabs.length === 0) {
-        tabs = [{ id: nextTabId(), name: DEFAULT_TAB_NAME, items: [], colors: null, inputName: null }];
+        tabs = [{ id: nextTabId(), name: DEFAULT_TAB_NAME, items: [], colors: null, inputName: null, inputLocked: false }];
       }
       selectedTabIndex = Math.max(0, Math.min(parsed.activeIndex || 0, tabs.length - 1));
       hydrateTabColorsFromProperties();
@@ -4667,6 +4742,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
       const payload = Array.isArray(message?.tab_inputs) ? message.tab_inputs[0] : null;
       if (payload && typeof payload === "object") {
         for (const tab of tabs) {
+          if (tab.inputLocked) {
+            continue;
+          }
           const inp = findNodeInputForTab(tab);
           if (!inp || inp.link == null) {
             continue;
