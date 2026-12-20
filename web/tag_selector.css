@@ -365,28 +365,24 @@
 
 @supports not (scrollbar-color: auto) {
   .ts-scroll-area,
-  .ts-raw-edit,
-  .ts-readonly-pills-pane {
+  .ts-raw-edit {
     scrollbar-width: auto;
   }
 
   .ts-scroll-area::-webkit-scrollbar,
-  .ts-raw-edit::-webkit-scrollbar,
-  .ts-readonly-pills-pane::-webkit-scrollbar {
+  .ts-raw-edit::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
 
   .ts-scroll-area::-webkit-scrollbar-thumb,
-  .ts-raw-edit::-webkit-scrollbar-thumb,
-  .ts-readonly-pills-pane::-webkit-scrollbar-thumb {
+  .ts-raw-edit::-webkit-scrollbar-thumb {
     background: var(--ts-scrollbar-thumb);
     border-radius: 4px;
   }
 
   .ts-scroll-area::-webkit-scrollbar-track,
-  .ts-raw-edit::-webkit-scrollbar-track,
-  .ts-readonly-pills-pane::-webkit-scrollbar-track {
+  .ts-raw-edit::-webkit-scrollbar-track {
     background: var(--ts-scrollbar-track);
   }
 }
@@ -1166,69 +1162,4 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-}
-
-/* Read-only tag toggles widget for Tag Selector (Text) */
-
-.ts-readonly-widget-root {
-  min-height: var(--comfy-widget-min-height, 120px);
-  padding: 5px 5px 4px 6px;
-}
-
-.ts-readonly-pills-pane {
-  flex: 1 1 0;
-  min-block-size: 48px;
-  min-inline-size: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-gutter: stable;
-  overscroll-behavior: contain;
-  padding: 2px 2px 2px 1px;
-  box-sizing: border-box;
-  cursor: default;
-  scrollbar-width: thin;
-  scrollbar-color: var(--ts-scrollbar-thumb) var(--ts-scrollbar-track);
-}
-
-.ts-readonly-chips {
-  flex-wrap: wrap;
-  flex-wrap: balance;
-}
-
-.ts-pill--readonly {
-  padding: 2px 8px;
-  font-family: inherit;
-  touch-action: manipulation;
-}
-
-.ts-readonly-empty {
-  color: var(--ts-muted);
-  font-size: 11px;
-  font-style: italic;
-  padding: 3px 4px;
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-.ts-footer-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.ts-linked-badge {
-  font-size: 9px;
-  line-height: 1.3;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background-color: rgba(59, 130, 246, 0.16);
-  border: 1px solid rgba(59, 130, 246, 0.4);
-  color: #93c5fd;
-  white-space: nowrap;
-}
-
-.ts-readonly-widget-root .ts-color-btn {
-  width: 20px;
-  height: 20px;
 }

@@ -1,12 +1,12 @@
 # ComfyUI-TagSelector
 
-An interactive, pill-based tag selector custom node pack for **ComfyUI**. Type comma-separated tags directly into the widget, toggle individual tags on or off with a single click (`~disabled`), rename tags inline, reorder them via drag-and-drop or keyboard shortcuts, and optionally encode directly with CLIP.
+An interactive, pill-based tag selector custom node pack for **ComfyUI**. Type comma-separated tags directly into the widget or wire upstream `STRING` nodes into automatic per-tab inputs with live bidirectional sync, toggle individual tags on or off with a single click (`~disabled`), rename tags inline, reorder them via drag-and-drop or keyboard shortcuts, organize with tabs and expandable groups, and optionally encode directly with CLIP.
 
 ## Screenshots
 
-| Tabs & Tag Pills | Text-First Split Mode |
+| Tabs, Pills & Auto Tab Inputs | CLIP Encode & Linked Tab Text Input |
 | :---: | :---: |
-| ![Tag Selector with tabs and pills](docs/screenshots/tag-selector-tabs.png) | ![Tag Selector (Text) with multiline editor and read-only toggleable pills](docs/screenshots/tag-selector-text.png) |
+| ![Tag Selector with tabs, dynamic tab inputs, and pills](docs/screenshots/tag-selector-tabs.png) | ![Tag Selector (CLIP Encode) connected to Text (Multiline) tab input](docs/screenshots/tag-selector-clip.png) |
 
 | Expandable Tag Group (`⋯`) | Per-Tab Color Customization |
 | :---: | :---: |
@@ -15,14 +15,14 @@ An interactive, pill-based tag selector custom node pack for **ComfyUI**. Type c
 ## Features
 
 - **Interactive Pill UI**: Clickable tag pills act as toggles (`active` vs `~disabled`), preserving disabled tags across saves without deleting them.
-- **Text-First Split Mode (`Tag Selector (Text)`)**: Dedicated nodes with a standard connectable multiline `text` input on top (type tags directly or wire any upstream `STRING` node into `text`) and live read-only toggleable tag pills on the bottom—toggle tags on/off with one click without editing or deleting the source text.
+- **Per-Tab Node Text Inputs & Bidirectional Sync**: With **`auto_tab_inputs`** enabled by default under *Advanced inputs*, every tab automatically exposes a matching `STRING` input socket (creating/renaming/removing sockets as tabs change, and togglable per tab via right-click → *Node text input*). Connecting an editable upstream text widget (such as `Text (Multiline)` / `PrimitiveStringMultiline` or `PrimitiveNode`, including through `Reroute`) syncs live in **both directions**: typing in the upstream node updates the tab pills, and adding, renaming, deleting, toggling (`~`), or reordering pills updates the upstream text widget. Computed/dynamic upstream nodes are applied on execution and reflected back in the UI via `ui.tab_inputs`.
 - **Custom Colors (Global, Per-Node & Per-Tab)**: Customize active/disabled tag switch background and font colors plus general widget text color globally in ComfyUI Settings (`Tag Selector → Appearance`), as a per-node default, or individually per tab (with presets, color dots on tabs, and an optional **Random color on new tabs** toggle).
 - **Tag Tabs**: Organize tags across multiple tabs in a single-row tab bar (create with `+`, click to switch, double-click or `F2` to rename inline, drag or `Alt + ←` / `Alt + →` to reorder, duplicate/delete via right-click or `×`).
 - **Flexible Tab Output Mode**: Combine active tags from all tabs by default (`tab_output_mode = "all_tabs"`), or switch to `"active_tab"` to output only the currently selected tab.
 - **Inline Entry & Paste**: Type into `+ add tag…` and press `,` or `Enter` to turn text into pills—or paste a full comma/newline-separated tag list at once.
 - **Single-Click Toggle & Inline Rename**: Click any pill to toggle it active/inactive, or double-click (or press `F2`) to edit the tag text inline without changing its active state.
 - **Drag-and-Drop & Keyboard Reordering**: Drag pills into any position with a live insertion marker and smooth animation, or use `Alt + ←` / `Alt + →` while focused.
-- **Quick-Action Footer Bar**: Built-in **All**, **None**, **Copy**, and **Clear** buttons plus live active/total tag counts.
+- **Quick-Action Footer Bar**: Built-in **All**, **None**, **Copy**, **Paste Grp**, and **Clear** buttons plus live active/total tag counts.
 - **Raw Text Mode (`✎`)**: Switch seamlessly between pill view and a plain-text editor at any time.
 - **Negative Prompt Routing**: Disabled (`~`) tags are output separately via `inactive_tags` (with the `~` prefix stripped), making it easy to feed temporarily disabled tags into a negative prompt if desired.
 - **ComfyUI-Safe Parsing**: Correctly splits only top-level commas, preserving weighted expressions like `(red eyes, glowing:1.2)` and `[scarf, belt:0.5]`, escaped parentheses like `character \(series\)`, and emoticons like `:)` or `:(`.
@@ -52,59 +52,18 @@ Interactive pill-based tag editor with string outputs for flexible prompt pipeli
 | Input | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `tags` | `STRING` | Yes | Interactive pill-based tag selector widget (also supports raw text mode). |
-| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
-| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
+| `<tab_name>` | `STRING` | No *(dynamic)* | Automatically added input socket for each tab when `auto_tab_inputs` is enabled (or toggled per tab). Supports live bidirectional sync with editable upstream text nodes and execution-time sync with computed nodes. |
 | `separator` | `STRING` | No *(advanced)* | Separator used to join output tags (default: `", "`). |
 | `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups in the output (default: `False`). |
 | `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
 | `tab_output_mode` | `COMBO` | No *(advanced)* | Combine tags across all tabs (`all_tabs`, default) or output only the active tab (`active_tab`). |
+| `auto_tab_inputs` | `BOOLEAN` | No *(advanced)* | Automatically add a `STRING` node input matching each tab's name with bidirectional text sync (default: `True`). |
 
 | Output | Type | Description |
 | :--- | :--- | :--- |
-| `active_tags` | `STRING` | Enabled tags only (excluding `~`-prefixed tags), combined with `prefix` and `suffix`. |
+| `active_tags` | `STRING` | Enabled tags only (excluding `~`-prefixed tags). |
 | `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
-
-### 3. `Tag Selector (Text)` (`TagSelectorText`)
-
-Text-first mode with a connectable multiline `text` input on top and live read-only toggleable tag pills directly underneath (`disabled_tags`). Type or paste tags directly into `text`, or connect any upstream `STRING` source (such as a primitive, prompt generator, or tagger node) into `text`—then click the read-only pills below to toggle tags active or disabled without modifying the source text.
-
-| Input | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `text` | `STRING` | Yes | Multiline text/tags source (editable directly or connectable from any upstream `STRING` output). |
-| `disabled_tags` | `STRING` | Yes | Read-only toggleable tag pills widget storing per-tag overrides (e.g., `horns` to disable, `+horns` to force-enable an upstream `~horns`). |
-| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
-| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
-| `separator` | `STRING` | No *(advanced)* | Separator used to join output tags (default: `", "`). |
-| `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups in the output (default: `False`). |
-| `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
-
-| Output | Type | Description |
-| :--- | :--- | :--- |
-| `active_tags` | `STRING` | Enabled tags only (excluding `~` and disabled overrides), combined with `prefix` and `suffix`. |
-| `inactive_tags` | `STRING` | Disabled tags without the `~` prefix (useful for negative prompts). |
-| `all_tags_raw` | `STRING` | Full raw tag string preserving `~` markers (and `\n\n` groups when `preserve_groups` is enabled). |
-
-### 4. `Tag Selector (Text + CLIP Encode)` (`TagSelectorTextCLIPTextEncode`)
-
-Text-first mode (type directly or connect an upstream `STRING` source to `text`) with read-only toggleable pills that directly encodes `active_tags` into ComfyUI `CONDITIONING` using the connected `CLIP` model.
-
-| Input | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `clip` | `CLIP` | Yes | CLIP model used to tokenize and encode `active_tags`. |
-| `text` | `STRING` | Yes | Multiline text/tags source (editable directly or connectable from any upstream `STRING` output). |
-| `disabled_tags` | `STRING` | Yes | Read-only toggleable tag pills widget storing per-tag overrides. |
-| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
-| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
-| `separator` | `STRING` | No *(advanced)* | Separator used to join tags before encoding (default: `", "`). |
-| `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups (default: `False`). |
-| `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
-
-| Output | Type | Description |
-| :--- | :--- | :--- |
-| `CONDITIONING` | `CONDITIONING` | CLIP conditioning encoded from `active_tags`. |
-| `active_tags` | `STRING` | Enabled tags only, combined with `prefix` and `suffix`. |
-| `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
-| `all_tags_raw` | `STRING` | Full raw tag string preserving `~` markers (and `\n\n` groups when `preserve_groups` is enabled). |
+| `all_tags_raw` | `STRING` | Full raw tag state preserving `~` markers. |
 
 ### 2. `Tag Selector (CLIP Encode)` (`TagSelectorCLIPTextEncode`)
 
@@ -114,58 +73,17 @@ Encodes `active_tags` directly into ComfyUI `CONDITIONING` using the connected `
 | :--- | :--- | :---: | :--- |
 | `clip` | `CLIP` | Yes | CLIP model used to tokenize and encode `active_tags`. |
 | `tags` | `STRING` | Yes | Interactive pill-based tag selector widget. |
-| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
-| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
+| `<tab_name>` | `STRING` | No *(dynamic)* | Automatically added input socket for each tab when `auto_tab_inputs` is enabled (or toggled per tab). Supports live bidirectional sync with editable upstream text nodes and execution-time sync with computed nodes. |
 | `separator` | `STRING` | No *(advanced)* | Separator used to join tags before encoding (default: `", "`). |
 | `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups (default: `False`). |
 | `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
 | `tab_output_mode` | `COMBO` | No *(advanced)* | Combine tags across all tabs (`all_tabs`, default) or output only the active tab (`active_tab`). |
+| `auto_tab_inputs` | `BOOLEAN` | No *(advanced)* | Automatically add a `STRING` node input matching each tab's name with bidirectional text sync (default: `True`). |
 
 | Output | Type | Description |
 | :--- | :--- | :--- |
 | `CONDITIONING` | `CONDITIONING` | CLIP conditioning encoded from `active_tags`. |
-| `active_tags` | `STRING` | Enabled tags only, combined with `prefix` and `suffix`. |
-| `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
-
-### 3. `Tag Selector (Text)` (`TagSelectorText`)
-
-Text-first mode with a connectable multiline `text` input on top and live read-only toggleable tag pills directly underneath (`disabled_tags`). Type or paste tags directly into `text`, or connect any upstream `STRING` source (such as a primitive, prompt generator, or tagger node) into `text`—then click the read-only pills below to toggle tags active or disabled without modifying the source text.
-
-| Input | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `text` | `STRING` | Yes | Multiline text/tags source (editable directly or connectable from any upstream `STRING` output). |
-| `disabled_tags` | `STRING` | Yes | Read-only toggleable tag pills widget storing per-tag overrides (e.g., `horns` to disable, `+horns` to force-enable an upstream `~horns`). |
-| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
-| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
-| `separator` | `STRING` | No *(advanced)* | Separator used to join output tags (default: `", "`). |
-| `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups in the output (default: `False`). |
-| `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
-
-| Output | Type | Description |
-| :--- | :--- | :--- |
-| `active_tags` | `STRING` | Enabled tags only (excluding `~` and disabled overrides), combined with `prefix` and `suffix`. |
-| `inactive_tags` | `STRING` | Disabled tags without the `~` prefix (useful for negative prompts). |
-| `all_tags_raw` | `STRING` | Full raw tag string preserving `~` markers (and `\n\n` groups when `preserve_groups` is enabled). |
-
-### 4. `Tag Selector (Text + CLIP Encode)` (`TagSelectorTextCLIPTextEncode`)
-
-Text-first mode (type directly or connect an upstream `STRING` source to `text`) with read-only toggleable pills that directly encodes `active_tags` into ComfyUI `CONDITIONING` using the connected `CLIP` model.
-
-| Input | Type | Required | Description |
-| :--- | :--- | :---: | :--- |
-| `clip` | `CLIP` | Yes | CLIP model used to tokenize and encode `active_tags`. |
-| `text` | `STRING` | Yes | Multiline text/tags source (editable directly or connectable from any upstream `STRING` output). |
-| `disabled_tags` | `STRING` | Yes | Read-only toggleable tag pills widget storing per-tag overrides. |
-| `prefix` | `STRING` | No | Optional tags or text prepended before `active_tags`. |
-| `suffix` | `STRING` | No | Optional tags or text appended after `active_tags`. |
-| `separator` | `STRING` | No *(advanced)* | Separator used to join tags before encoding (default: `", "`). |
-| `preserve_groups` | `BOOLEAN` | No *(advanced)* | Preserve blank-line (`\n\n`) tag groups (default: `False`). |
-| `deduplicate` | `BOOLEAN` | No *(advanced)* | Deduplicate tags (case- and underscore-insensitive), preserving order (default: `True`). |
-
-| Output | Type | Description |
-| :--- | :--- | :--- |
-| `CONDITIONING` | `CONDITIONING` | CLIP conditioning encoded from `active_tags`. |
-| `active_tags` | `STRING` | Enabled tags only, combined with `prefix` and `suffix`. |
+| `active_tags` | `STRING` | Enabled tags only. |
 | `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
 
 ## Controls & Shortcuts
@@ -179,10 +97,11 @@ Text-first mode (type directly or connect an upstream `STRING` source to `text`)
 | **Remove tag** | Click `×` on a pill, press `Delete` / `Backspace` on a focused pill, or press `Backspace` in an empty input |
 | **Quick actions** | Footer buttons: **All**, **None**, **Copy**, **Paste Grp**, **Clear** |
 | **Tabs** | Click `+` to add a tab; double-click or `F2` to rename; drag or `Alt + ←` / `Alt + →` to reorder; right-click for tab menu |
+| **Per-tab node inputs** | Enabled by default via **`auto_tab_inputs`** under *Advanced inputs*; toggle individually via right-click on a tab → *Node text input*. Connected tabs display a highlighted `⇄` badge and sync bidirectionally with editable upstream text nodes |
 | **Tag groups (`<<...>>`)** | Click the group pill to toggle the whole group; click `⋯` (or double-click / `F2`) to open the popover and toggle/edit/add/**Paste** sub-tags, rename the group, or **Ungroup**; click **Paste Grp** (or right-click → *Paste as tag group*) to create a group straight from clipboard; right-click any pill → *Convert to tag group* |
 | **Customize colors** | Click the palette icon in the top-right (switch between *Tab* and *Node default* scope, randomize, or toggle *Random color on new tabs*), right-click a tab → *Tab colors…*, or open ComfyUI Settings → *Tag Selector* → *Appearance* (global) |
 | **Raw text mode** | Click `✎` in the top-right corner |
-| **Context menu** | Right-click anywhere inside the widget (*Enable all*, *Disable all*, *Remove disabled*, *Copy active*, *Clear current tab*, *New tag group*, *Paste as tag group*, *New tab*, *Output mode*, *Customize colors…*, *Raw text mode*) |
+| **Context menu** | Right-click anywhere inside the widget (*Enable all*, *Disable all*, *Remove disabled*, *Copy active*, *Clear current tab*, *New tag group*, *Paste as tag group*, *New tab*, *Auto-add node input per tab*, *Output mode*, *Customize colors…*, *Raw text mode*) |
 
 ## Tag Syntax & Parsing Behavior
 
@@ -191,15 +110,6 @@ Text-first mode (type directly or connect an upstream `STRING` source to `text`)
 - **Weights & brackets**: Commas inside balanced unescaped `(...)` and `[...]`—such as `(red eyes, glowing:1.2)` or `[scarf, belt:0.5]`—are treated as part of a single tag.
 - **Escaped delimiters & emoticons**: Escaped parentheses (`character \(series\)`) and stray emoticons (`:)`, `:(`) do not break tag splitting.
 - **Deduplication**: Enabled by default (`deduplicate = True`), matching tags case- and underscore-insensitively (`yellow_eyes` matches `YELLOW EYES`) while preserving the first occurrence.
-
-## Development & Tests
-
-Run the Python and JavaScript unit test suites from the repository root:
-
-```bash
-python -m unittest discover -s tests -v
-node --test tests/test_frontend.mjs
-```
 
 ## Acknowledgments
 
