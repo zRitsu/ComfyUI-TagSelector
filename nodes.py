@@ -7,6 +7,31 @@ from typing import Any
 from .tag_parser import process_tag_selector, process_tag_selector_text
 
 
+class _FlexibleOptionalInputType(dict):
+    """Dict subclass allowing dynamic per-tab STRING inputs in ComfyUI validation."""
+
+    def __init__(self, base: dict[str, Any], dynamic_spec: tuple[Any, ...]):
+        super().__init__(base)
+        self._dynamic_spec = dynamic_spec
+
+    def __contains__(self, key: object) -> bool:
+        return True
+
+    def __getitem__(self, key: str) -> Any:
+        if super().__contains__(key):
+            return super().__getitem__(key)
+        return self._dynamic_spec
+
+
+def _extract_tab_inputs(kwargs: dict[str, Any]) -> dict[str, str]:
+    """Extract dynamic per-tab STRING input values from node kwargs."""
+    return {
+        str(k): str(v)
+        for k, v in kwargs.items()
+        if v is not None
+    }
+
+
 def _common_optional_inputs() -> dict[str, Any]:
     return {
         "prefix": (
@@ -79,9 +104,20 @@ def _shared_input_types(*, with_clip: bool) -> dict[str, Any]:
             "tooltip": "Combine active tags from all tabs ('all_tabs') or output only the selected tab ('active_tab').",
         },
     )
+    optional["auto_tab_inputs"] = (
+        "BOOLEAN",
+        {
+            "default": True,
+            "advanced": True,
+            "tooltip": "Automatically add a STRING node input matching each tab's name with bidirectional text sync.",
+        },
+    )
     return {
         "required": required,
-        "optional": optional,
+        "optional": _FlexibleOptionalInputType(
+            optional,
+            ("STRING", {"forceInput": True}),
+        ),
     }
 
 
@@ -154,8 +190,11 @@ class TagSelectorNode:
         preserve_groups: bool = False,
         deduplicate: bool = True,
         tab_output_mode: str = "all_tabs",
-    ) -> tuple[str, str, str]:
-        return process_tag_selector(
+        auto_tab_inputs: bool = True,
+        **kwargs: Any,
+    ) -> tuple[str, str, str] | dict[str, Any]:
+        tab_inputs = _extract_tab_inputs(kwargs)
+        result = process_tag_selector(
             tags,
             prefix=prefix,
             suffix=suffix,
@@ -163,7 +202,11 @@ class TagSelectorNode:
             preserve_groups=preserve_groups,
             deduplicate=deduplicate,
             tab_output_mode=tab_output_mode,
+            tab_inputs=tab_inputs or None,
         )
+        if tab_inputs:
+            return {"ui": {"tab_inputs": [tab_inputs]}, "result": result}
+        return result
 
 
 class TagSelectorCLIPTextEncode:
@@ -199,7 +242,9 @@ class TagSelectorCLIPTextEncode:
         preserve_groups: bool = False,
         deduplicate: bool = True,
         tab_output_mode: str = "all_tabs",
-    ) -> tuple[Any, str, str]:
+        auto_tab_inputs: bool = True,
+        **kwargs: Any,
+    ) -> tuple[Any, str, str] | dict[str, Any]:
         if clip is None:
             raise RuntimeError(
                 "ERROR: clip input is invalid: None\n\n"
@@ -207,6 +252,7 @@ class TagSelectorCLIPTextEncode:
                 "contain a valid clip or text encoder model."
             )
 
+        tab_inputs = _extract_tab_inputs(kwargs)
         active_tags, inactive_tags, _ = process_tag_selector(
             tags,
             prefix=prefix,
@@ -215,9 +261,13 @@ class TagSelectorCLIPTextEncode:
             preserve_groups=preserve_groups,
             deduplicate=deduplicate,
             tab_output_mode=tab_output_mode,
+            tab_inputs=tab_inputs or None,
         )
         tokens = clip.tokenize(active_tags)
-        return (clip.encode_from_tokens_scheduled(tokens), active_tags, inactive_tags)
+        result = (clip.encode_from_tokens_scheduled(tokens), active_tags, inactive_tags)
+        if tab_inputs:
+            return {"ui": {"tab_inputs": [tab_inputs]}, "result": result}
+        return result
 
 
 class TagSelectorTextNode:

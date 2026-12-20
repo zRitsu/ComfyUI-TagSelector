@@ -735,6 +735,52 @@ def _process_selected_tabs(
     return active_tags, inactive_tags, all_tags_raw
 
 
+def _resolve_tab_input_value(tab_name: str, tab_inputs: dict[str, str] | None) -> str | None:
+    """Look up an incoming dynamic tab input string matching ``tab_name``."""
+    if not tab_inputs:
+        return None
+    if tab_name in tab_inputs and tab_inputs[tab_name] is not None:
+        return str(tab_inputs[tab_name])
+    sanitized = sanitize_tab_name(tab_name, "")
+    if sanitized and sanitized in tab_inputs and tab_inputs[sanitized] is not None:
+        return str(tab_inputs[sanitized])
+    lowered = sanitized.lower()
+    for key, val in tab_inputs.items():
+        if val is not None and sanitize_tab_name(key, "").lower() == lowered:
+            return str(val)
+    fallback_keys = {f"{lowered}_tab", f"{lowered}_input"} if lowered else set()
+    if fallback_keys:
+        for key, val in tab_inputs.items():
+            if val is not None and sanitize_tab_name(key, "").lower() in fallback_keys:
+                return str(val)
+    return None
+
+
+def apply_tab_inputs(
+    parsed_tabs: dict,
+    tab_inputs: dict[str, str] | None,
+    *,
+    preserve_groups: bool = False,
+    deduplicate: bool = True,
+) -> dict[str, str]:
+    """Overlay incoming dynamic per-tab STRING inputs onto ``parsed_tabs`` in place."""
+    if not tab_inputs:
+        return {}
+    applied: dict[str, str] = {}
+    for tab in parsed_tabs.get("tabs", []):
+        name = tab.get("name", DEFAULT_TAB_NAME)
+        val = _resolve_tab_input_value(name, tab_inputs)
+        if val is None:
+            continue
+        tab["items"] = parse_tag_states(
+            val,
+            preserve_groups=preserve_groups,
+            deduplicate=deduplicate,
+        )
+        applied[name] = val
+    return applied
+
+
 def process_tag_selector(
     tags: str = "",
     *,
@@ -744,6 +790,7 @@ def process_tag_selector(
     preserve_groups: bool = False,
     deduplicate: bool = True,
     tab_output_mode: str = "all_tabs",
+    tab_inputs: dict[str, str] | None = None,
 ) -> tuple[str, str, str]:
     """Process tag selector raw text and optional prefix/suffix into (active, inactive, raw)."""
     parsed_tabs = parse_tabbed_tags(
@@ -751,6 +798,13 @@ def process_tag_selector(
         preserve_groups=preserve_groups,
         deduplicate=deduplicate,
     )
+    if tab_inputs:
+        apply_tab_inputs(
+            parsed_tabs,
+            tab_inputs,
+            preserve_groups=preserve_groups,
+            deduplicate=deduplicate,
+        )
     selected_tabs = (
         [parsed_tabs["tabs"][parsed_tabs["active_index"]]]
         if tab_output_mode == "active_tab"
