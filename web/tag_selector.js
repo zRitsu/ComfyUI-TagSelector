@@ -17,21 +17,26 @@ import {
 } from "./tag_parser.js";
 import {
   COLOR_FIELDS,
+  DEFAULT_TAB_DISPLAY_MODE,
   RANDOM_TAB_COLOR_SETTING_ID,
+  TAB_DISPLAY_MODE_SETTING_ID,
   THEME_PRESETS,
   applyGlobalColor,
   applyNodeColors,
   applyTabColors,
   createColorSettingRenderer,
+  nextTabDisplayMode,
   normalizeHexColor,
+  normalizeTabDisplayMode,
   pickRandomTabColor,
   resolveEffectiveColors,
+  resolveEffectiveTabDisplayMode,
   sanitizeNodeColors,
   sanitizeTabColorsList,
 } from "./tag_theme.js";
 
 const STYLESHEET_ID = "comfyui-tag-selector-styles";
-const CSS_URL = new URL("./tag_selector.css?v=4", import.meta.url).href;
+const CSS_URL = new URL("./tag_selector.css?v=5", import.meta.url).href;
 const MIN_WIDGET_HEIGHT = 160;
 const DRAG_THRESHOLD_PX = 5;
 const RESERVED_TAB_INPUT_NAMES = new Set([
@@ -273,6 +278,81 @@ function setRandomTabColorEnabled(enabled) {
   setSettingValue(RANDOM_TAB_COLOR_SETTING_ID, Boolean(enabled));
 }
 
+const displayModeListeners = new Set();
+
+function getGlobalTabDisplayMode() {
+  return normalizeTabDisplayMode(getSettingValue(TAB_DISPLAY_MODE_SETTING_ID)) ?? DEFAULT_TAB_DISPLAY_MODE;
+}
+
+function notifyDisplayModeListeners() {
+  for (const listener of displayModeListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
+function createTabViewIcon(mode) {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "13");
+  svg.setAttribute("height", "13");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.4");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+
+  const add = (tag, attrs) => {
+    const el = document.createElementNS(svgNS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      el.setAttribute(k, String(v));
+    }
+    svg.appendChild(el);
+  };
+
+  if (mode === "paginated") {
+    // Single tab card flanked by ‹ › arrows
+    add("path", { d: "M4 5.5 1.8 8 4 10.5" });
+    add("path", { d: "M12 5.5 14.2 8 12 10.5" });
+    add("rect", { x: 5.5, y: 4.5, width: 5, height: 7, rx: 1.2 });
+  } else if (mode === "combo") {
+    // Compact dropdown / combo box icon
+    add("rect", { x: 2, y: 4, width: 12, height: 8, rx: 1.6 });
+    add("path", { d: "M4.5 8h4" });
+    add("path", { d: "M10.2 7.2 11.4 8.6 12.6 7.2" });
+  } else {
+    // Scrollable tabs strip icon
+    add("rect", { x: 1.8, y: 4.5, width: 4, height: 7, rx: 1 });
+    add("rect", { x: 6.2, y: 4.5, width: 4, height: 7, rx: 1 });
+    add("rect", { x: 10.6, y: 4.5, width: 3.6, height: 7, rx: 1 });
+  }
+  return svg;
+}
+
+function createChevronIcon() {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.classList.add("ts-tab-combo-chevron");
+  svg.setAttribute("viewBox", "0 0 12 12");
+  svg.setAttribute("width", "11");
+  svg.setAttribute("height", "11");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.6");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const path = document.createElementNS(svgNS, "path");
+  path.setAttribute("d", "M2.5 4.25 6 7.75 9.5 4.25");
+  svg.appendChild(path);
+  return svg;
+}
+
 function createPaletteIcon() {
   const svgNS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(svgNS, "svg");
@@ -366,6 +446,26 @@ const STRINGS = {
   tabMenuMoveLeft: "Move left",
   tabMenuMoveRight: "Move right",
   tabMenuDelete: "Delete tab",
+  tabViewButtonTitle: (mode) => {
+    const labels = {
+      tabs: "Tabs",
+      paginated: "Paginated",
+      combo: "Combo box",
+    };
+    return `Tab display: ${labels[mode] || "Tabs"} (click to cycle)`;
+  },
+  tabPrevTitle: "Previous tab",
+  tabNextTitle: "Next tab",
+  tabPageTitle: (idx, total) => `Tab ${idx} of ${total} — Click to jump to any tab`,
+  tabComboTitle: (name, idx, total) => `${name} (${idx}/${total})\nClick: choose tab • Double-click or F2: rename • Wheel or ←/→: switch`,
+  tabPickerLabel: "Switch tab",
+  tabPickerSearchPlaceholder: "Filter tabs…",
+  tabPickerEmpty: "No matching tabs",
+  tabPickerCount: (n) => `${n} ${n === 1 ? "tab" : "tabs"}`,
+  tabPickerNewTab: "+ New tab",
+  menuTabViewTabs: "Tab view: Tabs",
+  menuTabViewPaginated: "Tab view: Paginated (single)",
+  menuTabViewCombo: "Tab view: Combo box",
   announcedMove: (tag, pos, total) => `Moved ${tag} to position ${pos} of ${total}`,
   announcedTabMove: (name, pos, total) => `Moved tab ${name} to position ${pos} of ${total}`,
   announcedCancel: "Reorder cancelled",
@@ -598,6 +698,16 @@ function createTagSelectorWidget(node, inputName, inputData) {
   const headerActions = document.createElement("div");
   headerActions.className = "ts-header-actions";
 
+  const btnTabView = document.createElement("button");
+  btnTabView.type = "button";
+  btnTabView.className = "ts-tab-view-btn";
+  btnTabView.title = strings.tabViewButtonTitle(DEFAULT_TAB_DISPLAY_MODE);
+  btnTabView.setAttribute("aria-label", btnTabView.title);
+  btnTabView.appendChild(createTabViewIcon(DEFAULT_TAB_DISPLAY_MODE));
+  btnTabView.addEventListener("pointerdown", (e) => e.stopPropagation());
+  btnTabView.addEventListener("keydown", (e) => e.stopPropagation());
+  btnTabView.addEventListener("keyup", (e) => e.stopPropagation());
+
   const btnColors = createColorButton(strings.customizeColorsTitle);
 
   const modeToggle = document.createElement("button");
@@ -611,6 +721,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   modeToggle.addEventListener("keydown", (e) => e.stopPropagation());
   modeToggle.addEventListener("keyup", (e) => e.stopPropagation());
 
+  headerActions.appendChild(btnTabView);
   headerActions.appendChild(btnColors);
   headerActions.appendChild(modeToggle);
 
@@ -705,6 +816,8 @@ function createTagSelectorWidget(node, inputName, inputData) {
   let tabOverflowObserver = null;
   let colorPopoverCleanup = null;
   let groupPopoverCleanup = null;
+  let tabPickerCleanup = null;
+  let tabWheelLockUntil = 0;
   const tabInputWatchers = new Map(); // tab.id -> { tab, widget, el, readCurrentText, lastObservedText, cleanup }
   let tabInputPollTimer = null;
 
@@ -1490,9 +1603,60 @@ function createTagSelectorWidget(node, inputName, inputData) {
     };
   };
 
+  const closeTabPicker = ({ restoreFocus = false } = {}) => {
+    if (tabPickerCleanup) {
+      tabPickerCleanup({ restoreFocus });
+    }
+  };
+
+  const getEffectiveTabDisplayMode = () =>
+    resolveEffectiveTabDisplayMode(node?.properties?.ts_tab_display_mode, getGlobalTabDisplayMode());
+
+  const updateTabViewButton = (mode = getEffectiveTabDisplayMode()) => {
+    const label = strings.tabViewButtonTitle(mode);
+    btnTabView.title = label;
+    btnTabView.setAttribute("aria-label", label);
+    btnTabView.dataset.mode = mode;
+    btnTabView.setAttribute("data-active-mode", mode !== "tabs" ? "true" : "false");
+    btnTabView.style.display = tabs.length > 1 || mode !== "tabs" ? "" : "none";
+    btnTabView.textContent = "";
+    btnTabView.appendChild(createTabViewIcon(mode));
+  };
+
+  const setNodeTabDisplayMode = (mode) => {
+    const clean = normalizeTabDisplayMode(mode) ?? DEFAULT_TAB_DISPLAY_MODE;
+    const globalMode = getGlobalTabDisplayMode();
+    if (node) {
+      if (clean === globalMode) {
+        if (node.properties && typeof node.properties === "object") {
+          delete node.properties.ts_tab_display_mode;
+        }
+      } else {
+        if (!node.properties || typeof node.properties !== "object") {
+          node.properties = {};
+        }
+        node.properties.ts_tab_display_mode = clean;
+      }
+    }
+    closeTabPicker({ restoreFocus: false });
+    renderTabBar();
+    node?.setDirtyCanvas?.(true, false);
+  };
+
+  const onGlobalDisplayModeChange = () => {
+    if (!normalizeTabDisplayMode(node?.properties?.ts_tab_display_mode)) {
+      closeTabPicker({ restoreFocus: false });
+      renderTabBar();
+    }
+  };
+  displayModeListeners.add(onGlobalDisplayModeChange);
+
   const updateTabCountBadges = () => {
     const snapshot = getTabSnapshotList();
     tabElements.forEach((tabEl, idx) => {
+      if (!tabEl) {
+        return;
+      }
       const countEl = tabEl.querySelector(".ts-tab-count");
       const expanded = expandTagItems(snapshot[idx]?.items ?? []);
       if (countEl) {
@@ -2318,6 +2482,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
     closeContextMenu();
     closeColorPopover({ restoreFocus: false });
+    closeTabPicker({ restoreFocus: false });
     closeGroupPopover({ restoreFocus: false });
 
     const popover = document.createElement("div");
@@ -3115,6 +3280,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
       tabOverflowObserver.disconnect();
       tabOverflowObserver = null;
     }
+    if (getEffectiveTabDisplayMode() !== "tabs") {
+      tablist.classList.remove("ts-more-start", "ts-more-end");
+      return;
+    }
     if (
       typeof CSS !== "undefined" &&
       typeof CSS.supports === "function" &&
@@ -3172,6 +3341,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       return;
     }
     closeGroupPopover({ restoreFocus: false });
+    closeTabPicker({ restoreFocus: false });
     syncActiveTabFromUI();
     selectedTabIndex = nextIdx;
     applyActiveTabTheme();
@@ -3283,14 +3453,22 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
   const startTabRename = (idx, { focusQuickInputOnCommit = false } = {}) => {
     const tab = tabs[idx];
+    if (!tab) {
+      return;
+    }
+    if (!tabElements[idx]) {
+      selectTab(idx, { focusTab: false, emit: true });
+    }
     const tabEl = tabElements[idx];
-    if (!tab || !tabEl) {
+    if (!tabEl) {
       return;
     }
     const dotEl = tabEl.querySelector(".ts-tab-dot");
     const linkBadgeEl = tabEl.querySelector(".ts-tab-link-badge");
     const labelEl = tabEl.querySelector(".ts-tab-label");
     const countEl = tabEl.querySelector(".ts-tab-count");
+    const posEl = tabEl.querySelector(".ts-tab-combo-pos");
+    const chevronEl = tabEl.querySelector(".ts-tab-combo-chevron");
     const closeBtn = tabEl.querySelector(".ts-tab-close");
     if (!labelEl || tabEl.dataset.editing === "true") {
       return;
@@ -3303,7 +3481,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     editEl.spellcheck = false;
     editEl.autocomplete = "off";
     editEl.value = tab.name;
-    editEl.style.width = `${Math.max(48, Math.min(140, Math.ceil(measureTextWidth(tab.name, tabEl)) + 18))}px`;
+    editEl.style.width = `${Math.max(48, Math.min(160, Math.ceil(measureTextWidth(tab.name, tabEl)) + 18))}px`;
 
     if (dotEl) {
       dotEl.style.display = "none";
@@ -3314,6 +3492,12 @@ function createTagSelectorWidget(node, inputName, inputData) {
     labelEl.style.display = "none";
     if (countEl) {
       countEl.style.display = "none";
+    }
+    if (posEl) {
+      posEl.style.display = "none";
+    }
+    if (chevronEl) {
+      chevronEl.style.display = "none";
     }
     if (closeBtn) {
       closeBtn.style.display = "none";
@@ -3338,6 +3522,12 @@ function createTagSelectorWidget(node, inputName, inputData) {
       labelEl.style.display = "";
       if (countEl) {
         countEl.style.display = "";
+      }
+      if (posEl) {
+        posEl.style.display = "";
+      }
+      if (chevronEl) {
+        chevronEl.style.display = "";
       }
       if (closeBtn) {
         closeBtn.style.display = "";
@@ -3422,6 +3612,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
   const openTabContextMenu = (clientX, clientY, idx) => {
     closeContextMenu();
+    closeTabPicker({ restoreFocus: false });
     const tab = tabs[idx];
     if (!tab) {
       return;
@@ -3516,10 +3707,680 @@ function createTagSelectorWidget(node, inputName, inputData) {
     activeMenu = { cleanup };
   };
 
+  const createTabLinkBadge = (tab, idx, extraClass = "", useButton = false) => {
+    if (!tab.inputName || !findNodeInputForTab(tab)) {
+      return null;
+    }
+    const linked = isTabInputConnected(tab);
+    const locked = Boolean(tab.inputLocked);
+    const badge = document.createElement(useButton ? "button" : "span");
+    if (useButton) {
+      badge.type = "button";
+    } else {
+      badge.setAttribute("role", "button");
+      badge.tabIndex = -1;
+    }
+    const baseClass = extraClass ? `ts-tab-link-badge ${extraClass}` : "ts-tab-link-badge";
+    if (locked) {
+      badge.className = `${baseClass} ts-tab-link-badge--locked`;
+      badge.textContent = "🔒";
+      badge.title = `Node input locked (ignoring '${tab.inputName}') — Click to unlock`;
+      badge.setAttribute("aria-label", badge.title);
+      badge.setAttribute("aria-pressed", "true");
+    } else {
+      badge.className = linked
+        ? `${baseClass} ts-tab-link-badge--connected`
+        : baseClass;
+      badge.textContent = "⇄";
+      badge.title = linked
+        ? `Node input: ${tab.inputName} (connected) — Click to lock & ignore input`
+        : `Node input: ${tab.inputName} — Click to lock input`;
+      badge.setAttribute("aria-label", badge.title);
+      badge.setAttribute("aria-pressed", "false");
+    }
+    badge.addEventListener("pointerdown", (e) => e.stopPropagation());
+    badge.addEventListener("dblclick", (e) => e.stopPropagation());
+    badge.addEventListener("keydown", (e) => e.stopPropagation());
+    badge.addEventListener("keyup", (e) => e.stopPropagation());
+    badge.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleTabInputLock(idx);
+    });
+    return badge;
+  };
+
+  function openTabPicker(anchorEl, { triggerBtn = anchorEl, shellEl = null, keyboardOpen = false } = {}) {
+    if (tabPickerCleanup?.triggerBtn === triggerBtn) {
+      closeTabPicker({ restoreFocus: true });
+      return;
+    }
+    closeContextMenu();
+    closeColorPopover({ restoreFocus: false });
+    closeGroupPopover({ restoreFocus: false });
+    closeTabPicker({ restoreFocus: false });
+
+    const popover = document.createElement("div");
+    popover.className = "ts-tab-picker-popover";
+    popover.setAttribute("role", "dialog");
+    popover.setAttribute("aria-label", strings.tabPickerLabel);
+
+    const supportsPopover =
+      typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
+    if (supportsPopover) {
+      popover.setAttribute("popover", "manual");
+    }
+
+    const showSearch = tabs.length >= 6;
+    let searchInput = null;
+    if (showSearch) {
+      searchInput = document.createElement("input");
+      searchInput.type = "search";
+      searchInput.className = "ts-tab-picker-search";
+      searchInput.placeholder = strings.tabPickerSearchPlaceholder;
+      searchInput.setAttribute("aria-label", strings.tabPickerSearchPlaceholder);
+      searchInput.spellcheck = false;
+      searchInput.autocomplete = "off";
+      searchInput.addEventListener("pointerdown", (e) => e.stopPropagation());
+      searchInput.addEventListener("keyup", (e) => e.stopPropagation());
+      popover.appendChild(searchInput);
+    }
+
+    const listEl = document.createElement("div");
+    listEl.className = "ts-tab-picker-list";
+    listEl.setAttribute("role", "listbox");
+    listEl.setAttribute("aria-label", strings.tabPickerLabel);
+    popover.appendChild(listEl);
+
+    const footerEl = document.createElement("div");
+    footerEl.className = "ts-tab-picker-footer";
+
+    const totalEl = document.createElement("span");
+    totalEl.textContent = strings.tabPickerCount(tabs.length);
+
+    const btnNewTab = createToolbarButton(strings.tabPickerNewTab, strings.addTabTitle);
+    btnNewTab.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      cleanup({ restoreFocus: false });
+      addTab({ focusRename: true });
+    });
+
+    footerEl.appendChild(totalEl);
+    footerEl.appendChild(btnNewTab);
+    popover.appendChild(footerEl);
+
+    const snapshot = getTabSnapshotList();
+    let optionButtons = [];
+
+    const positionPopover = () => {
+      const aRect = anchorEl.getBoundingClientRect();
+      const targetWidth = Math.max(210, Math.min(320, Math.round(aRect.width)));
+      popover.style.width = `${targetWidth}px`;
+      const pRect = popover.getBoundingClientRect();
+      const left = Math.max(8, Math.min(aRect.left, window.innerWidth - pRect.width - 8));
+      let top = aRect.bottom + 4;
+      if (top + pRect.height > window.innerHeight - 8 && aRect.top - pRect.height - 4 >= 8) {
+        top = aRect.top - pRect.height - 4;
+      } else if (top + pRect.height > window.innerHeight - 8) {
+        top = Math.max(8, window.innerHeight - pRect.height - 8);
+      }
+      popover.style.left = `${left}px`;
+      popover.style.top = `${top}px`;
+    };
+
+    const renderOptions = (filterText = "") => {
+      listEl.innerHTML = "";
+      optionButtons = [];
+      const query = String(filterText || "").trim().toLowerCase();
+      let matched = 0;
+
+      tabs.forEach((tab, idx) => {
+        if (query && !tab.name.toLowerCase().includes(query)) {
+          return;
+        }
+        matched += 1;
+        const isSelected = idx === selectedTabIndex;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ts-tab-picker-item";
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+        btn.dataset.tabIndex = String(idx);
+
+        if (tab.colors?.activeBg) {
+          btn.style.setProperty("--ts-tab-accent", tab.colors.activeBg);
+          const dot = document.createElement("span");
+          dot.className = "ts-tab-dot";
+          dot.setAttribute("aria-hidden", "true");
+          btn.appendChild(dot);
+        }
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "ts-tab-picker-name";
+        nameEl.textContent = tab.name;
+        btn.appendChild(nameEl);
+
+        if (tab.inputName && findNodeInputForTab(tab)) {
+          const linked = isTabInputConnected(tab);
+          const locked = Boolean(tab.inputLocked);
+          const badge = document.createElement("span");
+          badge.setAttribute("aria-hidden", "true");
+          if (locked) {
+            badge.className = "ts-tab-picker-badge ts-tab-picker-badge--locked";
+            badge.textContent = "🔒";
+          } else {
+            badge.className = linked
+              ? "ts-tab-picker-badge ts-tab-picker-badge--connected"
+              : "ts-tab-picker-badge";
+            badge.textContent = "⇄";
+          }
+          btn.appendChild(badge);
+        }
+
+        const expanded = expandTagItems(snapshot[idx]?.items ?? []);
+        const activeCount = expanded.filter((it) => it.active !== false).length;
+        const countEl = document.createElement("span");
+        countEl.className = "ts-tab-picker-count";
+        countEl.textContent = expanded.length > 0 ? `${activeCount}/${expanded.length}` : "0";
+        btn.appendChild(countEl);
+
+        btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+        btn.addEventListener("keyup", (e) => e.stopPropagation());
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          cleanup({ restoreFocus: false });
+          selectTab(idx, { focusTab: true });
+        });
+        btn.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openTabContextMenu(e.clientX, e.clientY, idx);
+        });
+        btn.addEventListener("keydown", (e) => {
+          e.stopPropagation();
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            const cur = optionButtons.indexOf(btn);
+            const next = optionButtons[(cur + 1) % optionButtons.length];
+            next?.focus({ preventScroll: false });
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            const cur = optionButtons.indexOf(btn);
+            if (cur === 0 && searchInput) {
+              searchInput.focus({ preventScroll: true });
+            } else {
+              const prev = optionButtons[(cur - 1 + optionButtons.length) % optionButtons.length];
+              prev?.focus({ preventScroll: false });
+            }
+          } else if (e.key === "Home") {
+            e.preventDefault();
+            optionButtons[0]?.focus({ preventScroll: false });
+          } else if (e.key === "End") {
+            e.preventDefault();
+            optionButtons[optionButtons.length - 1]?.focus({ preventScroll: false });
+          } else if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            cleanup({ restoreFocus: false });
+            selectTab(idx, { focusTab: true });
+          }
+        });
+
+        listEl.appendChild(btn);
+        optionButtons.push(btn);
+      });
+
+      if (matched === 0) {
+        const empty = document.createElement("div");
+        empty.className = "ts-tab-picker-empty";
+        empty.textContent = strings.tabPickerEmpty;
+        listEl.appendChild(empty);
+      }
+    };
+
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        renderOptions(searchInput.value);
+        positionPopover();
+      });
+      searchInput.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          optionButtons[0]?.focus({ preventScroll: false });
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          optionButtons[optionButtons.length - 1]?.focus({ preventScroll: false });
+        } else if (e.key === "Enter" && optionButtons.length > 0) {
+          e.preventDefault();
+          const targetIdx = Number(optionButtons[0].dataset.tabIndex);
+          if (Number.isInteger(targetIdx)) {
+            cleanup({ restoreFocus: false });
+            selectTab(targetIdx, { focusTab: true });
+          }
+        }
+      });
+    }
+
+    renderOptions("");
+    document.body.appendChild(popover);
+
+    let usedNativePopover = false;
+    if (supportsPopover) {
+      try {
+        popover.showPopover();
+        usedNativePopover = true;
+      } catch {
+        usedNativePopover = false;
+      }
+    }
+    if (!usedNativePopover) {
+      popover.classList.add("ts-tab-picker-popover--open");
+    }
+
+    positionPopover();
+    triggerBtn?.setAttribute("aria-expanded", "true");
+    shellEl?.setAttribute("data-open", "true");
+
+    const selectedOpt = optionButtons.find((b) => b.getAttribute("aria-selected") === "true");
+    selectedOpt?.scrollIntoView({ block: "nearest" });
+
+    let closed = false;
+    const onOutsidePointer = (evt) => {
+      if (
+        !popover.contains(evt.target) &&
+        !triggerBtn?.contains(evt.target) &&
+        !shellEl?.contains(evt.target)
+      ) {
+        cleanup({ restoreFocus: false });
+      }
+    };
+    const onEscape = (evt) => {
+      if (evt.key === "Escape") {
+        evt.preventDefault();
+        evt.stopPropagation();
+        cleanup({ restoreFocus: true });
+      }
+    };
+    const onWindowResize = () => {
+      positionPopover();
+    };
+
+    const cleanup = ({ restoreFocus = false } = {}) => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      window.removeEventListener("pointerdown", onOutsidePointer, true);
+      window.removeEventListener("keydown", onEscape, true);
+      window.removeEventListener("resize", onWindowResize);
+      if (usedNativePopover) {
+        try {
+          if (popover.matches(":popover-open")) {
+            popover.hidePopover();
+          }
+        } catch {
+          // Ignore
+        }
+      }
+      popover.classList.remove("ts-tab-picker-popover--open");
+      popover.remove();
+      triggerBtn?.setAttribute("aria-expanded", "false");
+      shellEl?.removeAttribute("data-open");
+      tabPickerCleanup = null;
+      if (restoreFocus && triggerBtn && typeof triggerBtn.focus === "function") {
+        triggerBtn.focus({ preventScroll: true });
+      }
+    };
+    cleanup.triggerBtn = triggerBtn;
+
+    window.addEventListener("pointerdown", onOutsidePointer, true);
+    window.addEventListener("keydown", onEscape, true);
+    window.addEventListener("resize", onWindowResize);
+    tabPickerCleanup = cleanup;
+
+    if (searchInput) {
+      searchInput.focus({ preventScroll: true });
+    } else if (keyboardOpen) {
+      (selectedOpt || optionButtons[0])?.focus({ preventScroll: false });
+    }
+  }
+
   function renderTabBar({ focusTabIndex = null } = {}) {
+    const mode = getEffectiveTabDisplayMode();
+    tablistWrap.dataset.tabMode = mode;
+    updateTabViewButton(mode);
+
     tablist.innerHTML = "";
     tabElements = [];
+    // Clear previous mode-specific sibling controls while preserving tablist and btnAddTab
+    for (const child of [...tablistWrap.children]) {
+      if (child !== tablist && child !== btnAddTab) {
+        child.remove();
+      }
+    }
+
     const snapshot = getTabSnapshotList();
+
+    if (mode === "paginated") {
+      tablist.style.display = "";
+      tablist.setAttribute("role", "tablist");
+
+      const btnPrev = document.createElement("button");
+      btnPrev.type = "button";
+      btnPrev.className = "ts-tab-nav-btn";
+      btnPrev.textContent = "‹";
+      btnPrev.title = strings.tabPrevTitle;
+      btnPrev.setAttribute("aria-label", strings.tabPrevTitle);
+      btnPrev.disabled = tabs.length <= 1;
+      btnPrev.addEventListener("pointerdown", (e) => e.stopPropagation());
+      btnPrev.addEventListener("keydown", (e) => e.stopPropagation());
+      btnPrev.addEventListener("keyup", (e) => e.stopPropagation());
+      btnPrev.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (tabs.length > 1) {
+          selectTab((selectedTabIndex - 1 + tabs.length) % tabs.length, { focusTab: false });
+        }
+      });
+
+      const tab = tabs[selectedTabIndex];
+      const tabEl = document.createElement("button");
+      tabEl.type = "button";
+      tabEl.id = tab.id;
+      tabEl.className = "ts-tab ts-tab--single";
+      tabEl.setAttribute("role", "tab");
+      tabEl.setAttribute("aria-selected", "true");
+      tabEl.tabIndex = 0;
+      tabEl.title = `${tab.name} (${selectedTabIndex + 1}/${tabs.length})\nDouble-click or F2: rename • ↓: jump to tab • Alt+Arrows: reorder`;
+
+      if (tab.colors?.activeBg) {
+        tabEl.style.setProperty("--ts-tab-accent", tab.colors.activeBg);
+        const dotEl = document.createElement("span");
+        dotEl.className = "ts-tab-dot";
+        dotEl.setAttribute("aria-hidden", "true");
+        tabEl.appendChild(dotEl);
+      }
+
+      const linkBadge = createTabLinkBadge(tab, selectedTabIndex);
+      if (linkBadge) {
+        tabEl.appendChild(linkBadge);
+      }
+
+      const labelEl = document.createElement("span");
+      labelEl.className = "ts-tab-label";
+      labelEl.textContent = tab.name;
+
+      const countEl = document.createElement("span");
+      countEl.className = "ts-tab-count";
+      const expanded = expandTagItems(snapshot[selectedTabIndex]?.items ?? []);
+      const activeCount = expanded.filter((it) => it.active !== false).length;
+      countEl.textContent = expanded.length > 0 ? `${activeCount}/${expanded.length}` : "0";
+
+      tabEl.appendChild(labelEl);
+      tabEl.appendChild(countEl);
+
+      if (tabs.length > 1) {
+        const closeBtn = document.createElement("span");
+        closeBtn.className = "ts-tab-close";
+        closeBtn.setAttribute("role", "button");
+        closeBtn.setAttribute("aria-label", strings.removeTabTitle(tab.name));
+        closeBtn.title = strings.removeTabTitle(tab.name);
+        closeBtn.textContent = "×";
+        closeBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+        closeBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          deleteTab(selectedTabIndex);
+        });
+        tabEl.appendChild(closeBtn);
+      }
+
+      const btnPage = document.createElement("button");
+      btnPage.type = "button";
+      btnPage.className = "ts-tab-page-btn";
+      btnPage.textContent = `${selectedTabIndex + 1}/${tabs.length}`;
+      btnPage.title = strings.tabPageTitle(selectedTabIndex + 1, tabs.length);
+      btnPage.setAttribute("aria-label", btnPage.title);
+      btnPage.setAttribute("aria-haspopup", "dialog");
+      btnPage.setAttribute("aria-expanded", "false");
+      btnPage.addEventListener("pointerdown", (e) => e.stopPropagation());
+      btnPage.addEventListener("keyup", (e) => e.stopPropagation());
+      btnPage.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          openTabPicker(btnPage, { triggerBtn: btnPage, keyboardOpen: true });
+        }
+      });
+      btnPage.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openTabPicker(btnPage, { triggerBtn: btnPage, keyboardOpen: e.detail === 0 });
+      });
+
+      const btnNext = document.createElement("button");
+      btnNext.type = "button";
+      btnNext.className = "ts-tab-nav-btn";
+      btnNext.textContent = "›";
+      btnNext.title = strings.tabNextTitle;
+      btnNext.setAttribute("aria-label", strings.tabNextTitle);
+      btnNext.disabled = tabs.length <= 1;
+      btnNext.addEventListener("pointerdown", (e) => e.stopPropagation());
+      btnNext.addEventListener("keydown", (e) => e.stopPropagation());
+      btnNext.addEventListener("keyup", (e) => e.stopPropagation());
+      btnNext.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (tabs.length > 1) {
+          selectTab((selectedTabIndex + 1) % tabs.length, { focusTab: false });
+        }
+      });
+
+      tabEl.addEventListener("pointerdown", (e) => {
+        if (
+          e.button === 0 &&
+          tabEl.dataset.editing !== "true" &&
+          !(e.target?.classList?.contains("ts-tab-close") || e.target?.classList?.contains("ts-tab-link-badge"))
+        ) {
+          e.stopPropagation();
+        }
+      });
+      tabEl.addEventListener("click", (e) => {
+        if (tabEl.dataset.editing === "true") {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      tabEl.addEventListener("dblclick", (e) => {
+        if (
+          e.target &&
+          (e.target.classList?.contains("ts-tab-close") || e.target.classList?.contains("ts-tab-link-badge"))
+        ) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        startTabRename(selectedTabIndex);
+      });
+      tabEl.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openTabContextMenu(e.clientX, e.clientY, selectedTabIndex);
+      });
+      tabEl.addEventListener("keydown", (e) => {
+        if (tabEl.dataset.editing === "true") {
+          return;
+        }
+        e.stopPropagation();
+        if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+          e.preventDefault();
+          const target = e.key === "ArrowLeft" ? selectedTabIndex - 1 : selectedTabIndex + 2;
+          moveTab(selectedTabIndex, target, { focusMoved: true });
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          selectTab((selectedTabIndex - 1 + tabs.length) % tabs.length, { focusTab: true });
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          selectTab((selectedTabIndex + 1) % tabs.length, { focusTab: true });
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          openTabPicker(btnPage, { triggerBtn: btnPage, keyboardOpen: true });
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          selectTab(0, { focusTab: true });
+        } else if (e.key === "End") {
+          e.preventDefault();
+          selectTab(tabs.length - 1, { focusTab: true });
+        } else if (e.key === "F2") {
+          e.preventDefault();
+          startTabRename(selectedTabIndex);
+        } else if (e.key === "Delete" && tabs.length > 1) {
+          e.preventDefault();
+          deleteTab(selectedTabIndex, { focusRemaining: true });
+        }
+      });
+      tabEl.addEventListener("keyup", (e) => e.stopPropagation());
+
+      tablist.appendChild(tabEl);
+      tabElements[selectedTabIndex] = tabEl;
+
+      tablistWrap.insertBefore(btnPrev, tablist);
+      tablistWrap.insertBefore(btnPage, btnAddTab);
+      tablistWrap.insertBefore(btnNext, btnAddTab);
+
+      scrollArea.setAttribute("aria-labelledby", tabEl.id);
+      if (focusTabIndex !== null && tabElements[focusTabIndex]) {
+        tabElements[focusTabIndex].focus({ preventScroll: true });
+      }
+      refreshTabOverflowObserver();
+      return;
+    }
+
+    if (mode === "combo") {
+      tablist.style.display = "none";
+      tablist.removeAttribute("role");
+
+      const tab = tabs[selectedTabIndex];
+      const comboShell = document.createElement("div");
+      comboShell.className = "ts-tab-combo-shell";
+      if (tab.colors?.activeBg) {
+        comboShell.style.setProperty("--ts-tab-accent", tab.colors.activeBg);
+      }
+
+      const linkBtn = createTabLinkBadge(tab, selectedTabIndex, "ts-tab-combo-link", true);
+      if (linkBtn) {
+        comboShell.appendChild(linkBtn);
+      }
+
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.id = tab.id;
+      trigger.className = "ts-tab-combo-trigger";
+      trigger.setAttribute("role", "combobox");
+      trigger.setAttribute("aria-haspopup", "listbox");
+      trigger.setAttribute("aria-expanded", "false");
+      trigger.setAttribute("aria-label", `${strings.tabPickerLabel}: ${tab.name}`);
+      trigger.title = strings.tabComboTitle(tab.name, selectedTabIndex + 1, tabs.length);
+
+      if (tab.colors?.activeBg) {
+        const dotEl = document.createElement("span");
+        dotEl.className = "ts-tab-dot";
+        dotEl.setAttribute("aria-hidden", "true");
+        trigger.appendChild(dotEl);
+      }
+
+      const labelEl = document.createElement("span");
+      labelEl.className = "ts-tab-label";
+      labelEl.textContent = tab.name;
+      trigger.appendChild(labelEl);
+
+      const countEl = document.createElement("span");
+      countEl.className = "ts-tab-count";
+      const expanded = expandTagItems(snapshot[selectedTabIndex]?.items ?? []);
+      const activeCount = expanded.filter((it) => it.active !== false).length;
+      countEl.textContent = expanded.length > 0 ? `${activeCount}/${expanded.length}` : "0";
+      trigger.appendChild(countEl);
+
+      if (tabs.length > 1) {
+        const posEl = document.createElement("span");
+        posEl.className = "ts-tab-combo-pos";
+        posEl.textContent = `${selectedTabIndex + 1}/${tabs.length}`;
+        trigger.appendChild(posEl);
+      }
+
+      trigger.appendChild(createChevronIcon());
+
+      trigger.addEventListener("pointerdown", (e) => {
+        if (trigger.dataset.editing !== "true") {
+          e.stopPropagation();
+        }
+      });
+      trigger.addEventListener("click", (e) => {
+        if (trigger.dataset.editing === "true") {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        openTabPicker(comboShell, { triggerBtn: trigger, shellEl: comboShell, keyboardOpen: e.detail === 0 });
+      });
+      trigger.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeTabPicker({ restoreFocus: false });
+        startTabRename(selectedTabIndex);
+      });
+      trigger.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openTabContextMenu(e.clientX, e.clientY, selectedTabIndex);
+      });
+      trigger.addEventListener("keydown", (e) => {
+        if (trigger.dataset.editing === "true") {
+          return;
+        }
+        e.stopPropagation();
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          openTabPicker(comboShell, { triggerBtn: trigger, shellEl: comboShell, keyboardOpen: true });
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          selectTab((selectedTabIndex - 1 + tabs.length) % tabs.length, { focusTab: true });
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          selectTab((selectedTabIndex + 1) % tabs.length, { focusTab: true });
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          selectTab(0, { focusTab: true });
+        } else if (e.key === "End") {
+          e.preventDefault();
+          selectTab(tabs.length - 1, { focusTab: true });
+        } else if (e.key === "F2") {
+          e.preventDefault();
+          startTabRename(selectedTabIndex);
+        } else if (e.key === "Delete" && tabs.length > 1) {
+          e.preventDefault();
+          deleteTab(selectedTabIndex, { focusRemaining: true });
+        }
+      });
+      trigger.addEventListener("keyup", (e) => e.stopPropagation());
+
+      comboShell.appendChild(trigger);
+      tablistWrap.insertBefore(comboShell, btnAddTab);
+      tabElements[selectedTabIndex] = trigger;
+
+      scrollArea.setAttribute("aria-labelledby", trigger.id);
+      if (focusTabIndex !== null && tabElements[focusTabIndex]) {
+        tabElements[focusTabIndex].focus({ preventScroll: true });
+      }
+      refreshTabOverflowObserver();
+      return;
+    }
+
+    tablist.style.display = "";
+    tablist.setAttribute("role", "tablist");
 
     tabs.forEach((tab, idx) => {
       const isSelected = idx === selectedTabIndex;
@@ -3544,44 +4405,16 @@ function createTagSelectorWidget(node, inputName, inputData) {
       labelEl.className = "ts-tab-label";
       labelEl.textContent = tab.name;
 
-      if (tab.inputName && findNodeInputForTab(tab)) {
-        const linked = isTabInputConnected(tab);
-        const locked = Boolean(tab.inputLocked);
-        const linkBadge = document.createElement("span");
-        linkBadge.setAttribute("role", "button");
-        linkBadge.tabIndex = -1;
-        if (locked) {
-          linkBadge.className = "ts-tab-link-badge ts-tab-link-badge--locked";
-          linkBadge.textContent = "🔒";
-          linkBadge.title = `Node input locked (ignoring '${tab.inputName}') — Click to unlock`;
-          linkBadge.setAttribute("aria-label", linkBadge.title);
-          linkBadge.setAttribute("aria-pressed", "true");
-        } else {
-          linkBadge.className = linked
-            ? "ts-tab-link-badge ts-tab-link-badge--connected"
-            : "ts-tab-link-badge";
-          linkBadge.textContent = "⇄";
-          linkBadge.title = linked
-            ? `Node input: ${tab.inputName} (connected) — Click to lock & ignore input`
-            : `Node input: ${tab.inputName} — Click to lock input`;
-          linkBadge.setAttribute("aria-label", linkBadge.title);
-          linkBadge.setAttribute("aria-pressed", "false");
-        }
-        linkBadge.addEventListener("pointerdown", (e) => e.stopPropagation());
-        linkBadge.addEventListener("dblclick", (e) => e.stopPropagation());
-        linkBadge.addEventListener("click", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          toggleTabInputLock(idx);
-        });
+      const linkBadge = createTabLinkBadge(tab, idx);
+      if (linkBadge) {
         tabEl.appendChild(linkBadge);
       }
 
       const countEl = document.createElement("span");
       countEl.className = "ts-tab-count";
-      const items = snapshot[idx]?.items ?? [];
-      const activeCount = items.filter((it) => it.active !== false).length;
-      countEl.textContent = items.length > 0 ? `${activeCount}/${items.length}` : "0";
+      const expanded = expandTagItems(snapshot[idx]?.items ?? []);
+      const activeCount = expanded.filter((it) => it.active !== false).length;
+      countEl.textContent = expanded.length > 0 ? `${activeCount}/${expanded.length}` : "0";
 
       tabEl.appendChild(labelEl);
       tabEl.appendChild(countEl);
@@ -3972,6 +4805,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       return;
     }
     closeContextMenu();
+    closeTabPicker({ restoreFocus: false });
     closeGroupPopover({ restoreFocus: false });
 
     const tabIdx = Math.max(
@@ -4366,16 +5200,40 @@ function createTagSelectorWidget(node, inputName, inputData) {
     addTab({ focusRename: true });
   });
 
+  btnTabView.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setNodeTabDisplayMode(nextTabDisplayMode(getEffectiveTabDisplayMode()));
+  });
+
   btnColors.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
     openColorPopover();
   });
 
-  tablist.addEventListener(
+  tablistWrap.addEventListener(
     "wheel",
     (event) => {
       if (event.ctrlKey) {
+        app?.canvas?.processMouseWheel?.(event);
+        return;
+      }
+      const mode = getEffectiveTabDisplayMode();
+      if (mode !== "tabs") {
+        if (tabs.length > 1) {
+          const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+          if (delta !== 0) {
+            event.stopPropagation();
+            const now = performance.now();
+            if (now >= tabWheelLockUntil) {
+              tabWheelLockUntil = now + 90;
+              const step = delta > 0 ? 1 : -1;
+              selectTab((selectedTabIndex + step + tabs.length) % tabs.length, { focusTab: false });
+            }
+            return;
+          }
+        }
         app?.canvas?.processMouseWheel?.(event);
         return;
       }
@@ -4439,6 +5297,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   const buildRootContextMenuEntries = () => {
     const { hasActive, hasInactive, hasAny, allActive } = getStateFlags();
     const outputMode = getTabOutputMode();
+    const displayMode = getEffectiveTabDisplayMode();
     return [
       {
         label: strings.menuEnableAll,
@@ -4502,6 +5361,22 @@ function createTagSelectorWidget(node, inputName, inputData) {
       },
       { separator: true },
       {
+        label: strings.menuTabViewTabs,
+        checked: displayMode === "tabs",
+        onClick: () => setNodeTabDisplayMode("tabs"),
+      },
+      {
+        label: strings.menuTabViewPaginated,
+        checked: displayMode === "paginated",
+        onClick: () => setNodeTabDisplayMode("paginated"),
+      },
+      {
+        label: strings.menuTabViewCombo,
+        checked: displayMode === "combo",
+        onClick: () => setNodeTabDisplayMode("combo"),
+      },
+      { separator: true },
+      {
         label: strings.menuCustomizeColors,
         onClick: () => openColorPopover(),
       },
@@ -4515,6 +5390,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
   function openPillContextMenu(clientX, clientY, pill) {
     closeContextMenu();
+    closeTabPicker({ restoreFocus: false });
     if (pill.isGroup) {
       const subs = pill.subTags || [];
       const hasInactiveSub = !pill.active || subs.some((s) => s.active === false);
@@ -4589,6 +5465,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
   const openContextMenu = (clientX, clientY) => {
     closeContextMenu();
+    closeTabPicker({ restoreFocus: false });
     const cleanup = mountContextMenu(
       clientX,
       clientY,
@@ -4607,6 +5484,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   });
 
   const setValue = (value) => {
+    closeTabPicker({ restoreFocus: false });
     const raw = typeof value === "string" ? value : value == null ? "" : String(value);
     syncing = true;
     try {
@@ -4728,10 +5606,27 @@ function createTagSelectorWidget(node, inputName, inputData) {
     node.getExtraMenuOptions = function (canvas, options) {
       const res = origGetExtraMenuOptions ? origGetExtraMenuOptions(canvas, options) : undefined;
       if (Array.isArray(options)) {
-        options.push(null, {
-          content: `${getAutoTabInputsEnabled() ? "✓ " : ""}${strings.menuAutoTabInputs}`,
-          callback: () => setAutoTabInputsEnabled(!getAutoTabInputsEnabled()),
-        });
+        const displayMode = getEffectiveTabDisplayMode();
+        options.push(
+          null,
+          {
+            content: `${getAutoTabInputsEnabled() ? "✓ " : ""}${strings.menuAutoTabInputs}`,
+            callback: () => setAutoTabInputsEnabled(!getAutoTabInputsEnabled()),
+          },
+          null,
+          {
+            content: `${displayMode === "tabs" ? "✓ " : ""}${strings.menuTabViewTabs}`,
+            callback: () => setNodeTabDisplayMode("tabs"),
+          },
+          {
+            content: `${displayMode === "paginated" ? "✓ " : ""}${strings.menuTabViewPaginated}`,
+            callback: () => setNodeTabDisplayMode("paginated"),
+          },
+          {
+            content: `${displayMode === "combo" ? "✓ " : ""}${strings.menuTabViewCombo}`,
+            callback: () => setNodeTabDisplayMode("combo"),
+          },
+        );
       }
       return res;
     };
@@ -4779,6 +5674,8 @@ function createTagSelectorWidget(node, inputName, inputData) {
     closeContextMenu();
     closeColorPopover({ restoreFocus: false });
     closeGroupPopover({ restoreFocus: false });
+    closeTabPicker({ restoreFocus: false });
+    displayModeListeners.delete(onGlobalDisplayModeChange);
     clearAllTabInputWatchers();
     if (activeDrag) {
       activeDrag({ cancelled: true });
@@ -4842,6 +5739,20 @@ app.registerExtension({
       defaultValue: false,
       tooltip: "Automatically assign a distinct high-contrast switch color whenever a new tag tab is created.",
       category: ["Tag Selector", "Appearance", "Random color on new tabs"],
+    },
+    {
+      id: TAB_DISPLAY_MODE_SETTING_ID,
+      name: "Tab bar display mode",
+      type: "combo",
+      defaultValue: DEFAULT_TAB_DISPLAY_MODE,
+      options: [
+        { value: "tabs", text: "Tabs (scrollable row)" },
+        { value: "paginated", text: "Paginated (single tab ‹ 1/N ›)" },
+        { value: "combo", text: "Combo box (dropdown selector)" },
+      ],
+      tooltip: "Default tab navigation layout for Tag Selector nodes. Can also be overridden per node.",
+      category: ["Tag Selector", "Appearance", "Tab bar display mode"],
+      onChange: () => notifyDisplayModeListeners(),
     },
   ],
 

@@ -13,6 +13,48 @@ export const DEFAULT_THEME_COLORS = {
 
 export const RANDOM_TAB_COLOR_SETTING_ID = "TagSelector.Colors.RandomTabColor";
 
+export const TAB_DISPLAY_MODE_SETTING_ID = "TagSelector.Tabs.DisplayMode";
+export const DEFAULT_TAB_DISPLAY_MODE = "tabs";
+export const TAB_DISPLAY_MODES = ["tabs", "paginated", "combo"];
+
+/**
+ * Normalize a tab display mode string to "tabs" | "paginated" | "combo", or null if invalid.
+ * @param {unknown} value
+ * @returns {"tabs"|"paginated"|"combo"|null}
+ */
+export function normalizeTabDisplayMode(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const normalized = value.trim().toLowerCase();
+  return TAB_DISPLAY_MODES.includes(normalized) ? normalized : null;
+}
+
+/**
+ * Resolve effective tab display mode with precedence: node > global > default.
+ * @param {unknown} nodeMode
+ * @param {unknown} globalMode
+ * @returns {"tabs"|"paginated"|"combo"}
+ */
+export function resolveEffectiveTabDisplayMode(nodeMode, globalMode) {
+  return (
+    normalizeTabDisplayMode(nodeMode) ??
+    normalizeTabDisplayMode(globalMode) ??
+    DEFAULT_TAB_DISPLAY_MODE
+  );
+}
+
+/**
+ * Cycle tab display mode: tabs -> paginated -> combo -> tabs.
+ * @param {unknown} currentMode
+ * @returns {"tabs"|"paginated"|"combo"}
+ */
+export function nextTabDisplayMode(currentMode) {
+  const normalized = normalizeTabDisplayMode(currentMode) ?? DEFAULT_TAB_DISPLAY_MODE;
+  const idx = TAB_DISPLAY_MODES.indexOf(normalized);
+  return TAB_DISPLAY_MODES[(idx + 1) % TAB_DISPLAY_MODES.length];
+}
+
 export const COLOR_FIELDS = [
   {
     key: "activeBg",
