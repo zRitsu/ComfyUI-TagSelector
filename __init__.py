@@ -2,12 +2,14 @@
 
 from .nodes import (
     TagSelectorCLIPTextEncode,
+    TagSelectorFetchSink,
     TagSelectorNode,
 )
 
 NODE_CLASS_MAPPINGS = {
     "TagSelector": TagSelectorNode,
     "TagSelectorCLIPTextEncode": TagSelectorCLIPTextEncode,
+    "TagSelectorFetchSink": TagSelectorFetchSink,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {

@@ -7,7 +7,7 @@ from typing import Iterable
 
 INACTIVE_TAG_PREFIX = "~"
 DEFAULT_TAB_NAME = "Tags"
-TAB_HEADER_RE = re.compile(r"^\s*<<<TAB([*!]*):(.*)>>>\s*$")
+TAB_HEADER_RE = re.compile(r"^\s*<<<TAB([*!@]*):(.*)>>>\s*$")
 
 
 def sanitize_tab_name(name: str, fallback: str = DEFAULT_TAB_NAME) -> str:
@@ -500,7 +500,7 @@ def parse_tabbed_tags(
 ) -> dict:
     """Parse plain or <<<TAB:name>>>-sectioned tags into {'tabs': [...], 'active_index': int}."""
     if not value:
-        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": [], "input_locked": False}], "active_index": 0}
+        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": [], "auto_sync": False}], "active_index": 0}
 
     if not isinstance(value, str) or not has_tab_sections(value):
         items = parse_tag_states(
@@ -508,7 +508,7 @@ def parse_tabbed_tags(
             preserve_groups=preserve_groups,
             deduplicate=deduplicate,
         )
-        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": items, "input_locked": False}], "active_index": 0}
+        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": items, "auto_sync": False}], "active_index": 0}
 
     sections: list[dict] = []
     leading_lines: list[str] = []
@@ -519,12 +519,12 @@ def parse_tabbed_tags(
         match = TAB_HEADER_RE.match(line)
         if match:
             if current is None and any(ln.strip() for ln in leading_lines):
-                sections.append({"name": DEFAULT_TAB_NAME, "lines": leading_lines, "input_locked": False})
+                sections.append({"name": DEFAULT_TAB_NAME, "lines": leading_lines, "auto_sync": False})
                 leading_lines = []
             tab_num = len(sections) + 1
             flags = match.group(1) or ""
             tab_name = sanitize_tab_name(match.group(2), f"Tab {tab_num}")
-            current = {"name": tab_name, "lines": [], "input_locked": "!" in flags}
+            current = {"name": tab_name, "lines": [], "auto_sync": "@" in flags}
             sections.append(current)
             if "*" in flags and active_index is None:
                 active_index = len(sections) - 1
@@ -539,7 +539,7 @@ def parse_tabbed_tags(
             preserve_groups=preserve_groups,
             deduplicate=deduplicate,
         )
-        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": items, "input_locked": False}], "active_index": 0}
+        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": items, "auto_sync": False}], "active_index": 0}
 
     tabs = [
         {
@@ -549,7 +549,7 @@ def parse_tabbed_tags(
                 preserve_groups=preserve_groups,
                 deduplicate=deduplicate,
             ),
-            "input_locked": bool(sec.get("input_locked", False)),
+            "auto_sync": bool(sec.get("auto_sync", False)),
         }
         for sec in sections
     ]
@@ -573,7 +573,7 @@ def format_tabbed_tags(
     if (
         len(tabs) == 1
         and sanitize_tab_name(tabs[0].get("name", "")) == DEFAULT_TAB_NAME
-        and not tabs[0].get("input_locked")
+        and not tabs[0].get("auto_sync")
     ):
         return format_tag_states(
             tabs[0].get("items", []),
@@ -585,7 +585,7 @@ def format_tabbed_tags(
     lines: list[str] = []
     for idx, tab in enumerate(tabs):
         name = sanitize_tab_name(tab.get("name", ""), f"Tab {idx + 1}")
-        flags = ("*" if idx == clamped_active else "") + ("!" if tab.get("input_locked") else "")
+        flags = ("*" if idx == clamped_active else "") + ("@" if tab.get("auto_sync") else "")
         lines.append(f"<<<TAB{flags}:{name}>>>")
         body = format_tag_states(
             tab.get("items", []),
@@ -686,7 +686,7 @@ def apply_tab_inputs(
         return {}
     applied: dict[str, str] = {}
     for tab in parsed_tabs.get("tabs", []):
-        if tab.get("input_locked"):
+        if not tab.get("auto_sync"):
             continue
         name = tab.get("name", DEFAULT_TAB_NAME)
         val = _resolve_tab_input_value(name, tab_inputs)

@@ -209,3 +209,45 @@ class TagSelectorCLIPTextEncode:
         if tab_inputs:
             return {"ui": {"tab_inputs": [tab_inputs]}, "result": result}
         return result
+
+
+class _AnyType(str):
+    """Wildcard ComfyUI type matching any upstream socket."""
+
+    def __ne__(self, __value: object) -> bool:
+        return False
+
+
+_ANY_TYPE = _AnyType("*")
+
+
+class TagSelectorFetchSink:
+    """Internal hidden output node used by manual per-tab fetch via partial execution."""
+
+    CATEGORY = "Tag Selector/_internal"
+    DEPRECATED = True
+    OUTPUT_NODE = True
+    RETURN_TYPES = ()
+    FUNCTION = "fetch"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "value": (_ANY_TYPE, {"forceInput": True}),
+                "fetch_id": ("STRING", {"default": ""}),
+            },
+        }
+
+    @classmethod
+    def IS_CHANGED(cls, value: Any = None, fetch_id: str = "") -> str:
+        return str(fetch_id)
+
+    def fetch(self, value: Any = None, fetch_id: str = "") -> dict[str, Any]:
+        if value is None:
+            text = ""
+        elif isinstance(value, (list, tuple)):
+            text = ", ".join(str(item) for item in value if item is not None)
+        else:
+            text = str(value)
+        return {"ui": {"fetched_text": [text]}}

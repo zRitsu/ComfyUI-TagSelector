@@ -5,7 +5,7 @@
 
 export const INACTIVE_TAG_PREFIX = "~";
 export const DEFAULT_TAB_NAME = "Tags";
-export const TAB_HEADER_RE = /^\s*<<<TAB([*!]*):(.*)>>>\s*$/;
+export const TAB_HEADER_RE = /^\s*<<<TAB([*!@]*):(.*)>>>\s*$/;
 
 /**
  * Sanitize a tab name for safe header serialization.
@@ -703,12 +703,12 @@ export function parseTabbedTags(value, options = {}) {
   const deduplicate = options.deduplicate !== undefined ? Boolean(options.deduplicate) : true;
 
   if (!value) {
-    return { tabs: [{ name: DEFAULT_TAB_NAME, items: [], inputLocked: false }], activeIndex: 0 };
+    return { tabs: [{ name: DEFAULT_TAB_NAME, items: [], autoSync: false }], activeIndex: 0 };
   }
 
   if (typeof value !== "string" || !hasTabSections(value)) {
     const items = parseTagStates(value, { preserveGroups, deduplicate });
-    return { tabs: [{ name: DEFAULT_TAB_NAME, items, inputLocked: false }], activeIndex: 0 };
+    return { tabs: [{ name: DEFAULT_TAB_NAME, items, autoSync: false }], activeIndex: 0 };
   }
 
   const sections = [];
@@ -720,13 +720,13 @@ export function parseTabbedTags(value, options = {}) {
     const match = TAB_HEADER_RE.exec(line);
     if (match) {
       if (!current && leadingLines.some((ln) => ln.trim())) {
-        sections.push({ name: DEFAULT_TAB_NAME, lines: leadingLines, inputLocked: false });
+        sections.push({ name: DEFAULT_TAB_NAME, lines: leadingLines, autoSync: false });
         leadingLines = [];
       }
       const tabNum = sections.length + 1;
       const flags = match[1] || "";
       const tabName = sanitizeTabName(match[2], `Tab ${tabNum}`);
-      current = { name: tabName, lines: [], inputLocked: flags.includes("!") };
+      current = { name: tabName, lines: [], autoSync: flags.includes("@") };
       sections.push(current);
       if (flags.includes("*") && activeIndex === null) {
         activeIndex = sections.length - 1;
@@ -740,13 +740,13 @@ export function parseTabbedTags(value, options = {}) {
 
   if (sections.length === 0) {
     const items = parseTagStates(value, { preserveGroups, deduplicate });
-    return { tabs: [{ name: DEFAULT_TAB_NAME, items, inputLocked: false }], activeIndex: 0 };
+    return { tabs: [{ name: DEFAULT_TAB_NAME, items, autoSync: false }], activeIndex: 0 };
   }
 
   const tabs = sections.map((sec) => ({
     name: sec.name,
     items: parseTagStates(sec.lines.join("\n"), { preserveGroups, deduplicate }),
-    inputLocked: Boolean(sec.inputLocked),
+    autoSync: Boolean(sec.autoSync),
   }));
 
   const resolvedActive =
@@ -773,7 +773,7 @@ export function formatTabbedTags(tabs, options = {}) {
   if (
     tabs.length === 1 &&
     sanitizeTabName(tabs[0]?.name ?? "") === DEFAULT_TAB_NAME &&
-    !tabs[0]?.inputLocked
+    !tabs[0]?.autoSync
   ) {
     return formatTagStates(tabs[0]?.items ?? [], {
       includeInactive,
@@ -785,7 +785,7 @@ export function formatTabbedTags(tabs, options = {}) {
   const lines = [];
   tabs.forEach((tab, idx) => {
     const name = sanitizeTabName(tab?.name ?? "", `Tab ${idx + 1}`);
-    const flags = (idx === activeIndex ? "*" : "") + (tab?.inputLocked ? "!" : "");
+    const flags = (idx === activeIndex ? "*" : "") + (tab?.autoSync ? "@" : "");
     lines.push(`<<<TAB${flags}:${name}>>>`);
     const body = formatTagStates(tab?.items ?? [], {
       includeInactive,
@@ -863,4 +863,80 @@ export function buildGroupItemFromText(rawText, options = {}) {
     name: "",
     tags: subTags,
   };
+}
+
+/**
+ * Merge disabled (~) states from previousItems onto incomingItems so manual fetches
+ * preserve locally toggled-off tags, groups, and group sub-tags.
+ * @param {Array<object>} incomingItems
+ * @param {Array<object>} previousItems
+ * @returns {Array<object>}
+ */
+export function preserveDisabledTagStates(incomingItems, previousItems) {
+  if (!Array.isArray(incomingItems) || incomingItems.length === 0) {
+    return [];
+  }
+  if (!Array.isArray(previousItems) || previousItems.length === 0) {
+    return incomingItems;
+  }
+
+  const disabledFlatKeys = new Set();
+  for (const flat of expandTagItems(previousItems)) {
+    if (flat.active === false) {
+      disabledFlatKeys.add(normalizeTagKey(flat.tag));
+    }
+  }
+
+  const disabledGroupKeys = new Set();
+  const disabledGroupNames = new Set();
+  for (const prev of previousItems) {
+    if (prev?.isGroup && prev.active === false) {
+      disabledGroupKeys.add(normalizeTagKey(prev.tag));
+      const normName = normalizeTagKey(prev.name);
+      if (normName) {
+        disabledGroupNames.add(normName);
+      }
+    }
+  }
+
+  if (
+    disabledFlatKeys.size === 0 &&
+    disabledGroupKeys.size === 0 &&
+    disabledGroupNames.size === 0
+  ) {
+    return incomingItems;
+  }
+
+  return incomingItems.map((item) => {
+    if (!item) {
+      return item;
+    }
+    if (item.isGroup) {
+      const nextSubTags = (item.tags || []).map((sub) => {
+        if (sub.active !== false && disabledFlatKeys.has(normalizeTagKey(sub.tag))) {
+          return { ...sub, active: false };
+        }
+        return sub;
+      });
+      const normGroupKey = normalizeTagKey(item.tag);
+      const normGroupName = normalizeTagKey(item.name);
+      const nextActive =
+        item.active === false ||
+        disabledGroupKeys.has(normGroupKey) ||
+        (Boolean(normGroupName) && disabledGroupNames.has(normGroupName))
+          ? false
+          : true;
+      const canonical = formatGroupToken(item.name ?? "", nextSubTags, { active: true });
+      return {
+        ...item,
+        tag: canonical || item.tag,
+        active: nextActive,
+        tags: nextSubTags,
+      };
+    }
+    if (item.active !== false && disabledFlatKeys.has(normalizeTagKey(item.tag))) {
+      return { ...item, active: false };
+    }
+    return item;
+  });
 }
