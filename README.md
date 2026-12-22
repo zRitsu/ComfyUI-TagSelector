@@ -2,6 +2,10 @@
 
 An interactive, pill-based tag selector custom node pack for **ComfyUI**. Type comma-separated tags directly into the widget or wire upstream `STRING` nodes into automatic per-tab inputs with live bidirectional sync, toggle individual tags on or off with a single click (`~disabled`), rename tags inline, reorder them via drag-and-drop or keyboard shortcuts, organize with tabs and expandable groups, and optionally encode directly with CLIP.
 
+## Demo
+
+[▶ Watch the demo video](docs/videos/demo.mp4)
+
 ## Screenshots
 
 | Combo Box, Searchable Dropdown & Auto Tab Inputs | CLIP Encode & Manual Fetch (`↻`) Tab Input |
