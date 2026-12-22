@@ -53,7 +53,7 @@ def _common_optional_inputs() -> dict[str, Any]:
         "deduplicate": (
             "BOOLEAN",
             {
-                "default": True,
+                "default": False,
                 "advanced": True,
                 "tooltip": "Deduplicate tags (case- and underscore-insensitive), preserving order.",
             },
@@ -135,7 +135,7 @@ class TagSelectorNode:
         tags: str = "",
         separator: str = ", ",
         preserve_groups: bool = False,
-        deduplicate: bool = True,
+        deduplicate: bool = False,
         tab_output_mode: str = "all_tabs",
         auto_tab_inputs: bool = True,
         **kwargs: Any,
@@ -183,7 +183,7 @@ class TagSelectorCLIPTextEncode:
         tags: str = "",
         separator: str = ", ",
         preserve_groups: bool = False,
-        deduplicate: bool = True,
+        deduplicate: bool = False,
         tab_output_mode: str = "all_tabs",
         auto_tab_inputs: bool = True,
         **kwargs: Any,

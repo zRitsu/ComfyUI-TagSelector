@@ -38,12 +38,19 @@ import {
 } from "./tag_theme.js";
 
 const STYLESHEET_ID = "comfyui-tag-selector-styles";
-const CSS_URL = new URL("./tag_selector.css?v=7", import.meta.url).href;
+const CSS_URL = new URL("./tag_selector.css?v=10", import.meta.url).href;
 const MIN_WIDGET_HEIGHT = 160;
 const DRAG_THRESHOLD_PX = 5;
 const RESERVED_TAB_INPUT_NAMES = new Set([
   "clip",
   "tags",
+  "separator",
+  "preserve_groups",
+  "deduplicate",
+  "tab_output_mode",
+  "auto_tab_inputs",
+]);
+const ADVANCED_WIDGET_NAMES = new Set([
   "separator",
   "preserve_groups",
   "deduplicate",
@@ -122,7 +129,7 @@ function readTagSelectorStaticOutputShared(originNode, originSlot) {
     const preserveWidget = originNode.widgets?.find((w) => w?.name === "preserve_groups");
     const dedupeWidget = originNode.widgets?.find((w) => w?.name === "deduplicate");
     const preserve = Boolean(preserveWidget?.value);
-    const dedupe = dedupeWidget ? Boolean(dedupeWidget.value) : true;
+    const dedupe = dedupeWidget ? Boolean(dedupeWidget.value) : false;
     const parsed = parseTabbedTags(rawTags, { preserveGroups: preserve, deduplicate: dedupe });
     const selectedTabs =
       modeWidget?.value === "active_tab"
@@ -480,6 +487,15 @@ const STRINGS = {
   btnPasteGroupTitle: "Paste clipboard tags as a new tag group",
   btnClearAll: "Clear",
   btnClearAllTitle: "Clear tags in current tab",
+  btnAutoSync: "⇄ Sync",
+  btnAutoSyncOnTitle: (name, connected) =>
+    `Auto-sync for '${name}': ON${connected ? " (connected)" : ""}\nClick to switch to Manual Fetch`,
+  btnAutoSyncOffTitle: (name) =>
+    `Auto-sync for '${name}': OFF (Manual Fetch)\nClick to enable Auto-sync`,
+  btnAutoSyncNoInputTitle: "Enable 'Node text input' on this tab to use Auto-sync",
+  btnDeleteTab: "Del Tab",
+  btnDeleteTabTitle: (name) => `Delete current tab '${name}'`,
+  btnDeleteTabDisabledTitle: "Cannot delete the only tab",
   menuEnableAll: "Enable all tags",
   menuDisableAll: "Disable all tags",
   menuRemoveInactive: "Remove disabled tags",
@@ -508,6 +524,22 @@ const STRINGS = {
   menuAutoSyncActiveTabInput: "Auto-sync current tab input",
   announcedFetchSuccess: (name) => `Fetched tags into ${name}`,
   announcedFetchError: (msg) => `Fetch failed: ${msg}`,
+  announcedAutoFillUpstream: (nodeTitle, tabName) => `Filled ${nodeTitle} from ${tabName}`,
+  syncConflictTitle: (tabName) => `Sync conflict — "${tabName}"`,
+  syncConflictSubtitle: (nodeTitle) =>
+    `Both this tab and "${nodeTitle}" already contain text. Choose how to sync them:`,
+  syncConflictTabLabel: (tabName) => `Tag Selector (${tabName})`,
+  syncConflictNodeLabel: (nodeTitle) => `Connected node (${nodeTitle})`,
+  syncConflictEmpty: "(empty)",
+  syncConflictBtnKeepTab: "Keep Tag Selector",
+  syncConflictBtnKeepTabTitle: "Overwrite the connected node with this tab's tags",
+  syncConflictBtnUseNode: "Use connected node",
+  syncConflictBtnUseNodeTitle: "Overwrite this tab with the connected node's text",
+  syncConflictBtnMerge: "Merge both",
+  syncConflictBtnMergeTitle: "Combine both tag lists into this tab and the connected node",
+  syncConflictBtnSeparate: "Keep separate",
+  syncConflictBtnSeparateTitle: "Leave both unchanged and switch this tab to Manual Fetch",
+  syncConflictClose: "Close",
   tabMenuColors: "Tab colors…",
   tabMenuRandomizeColor: "Randomize tab color",
   tabMenuEnableAll: "Enable all in tab",
@@ -843,12 +875,29 @@ function createTagSelectorWidget(node, inputName, inputData) {
     strings.btnClearAllTitle,
     "ts-toolbar-btn--danger",
   );
+  const footerSep = document.createElement("span");
+  footerSep.className = "ts-footer-sep";
+  footerSep.setAttribute("aria-hidden", "true");
+  const btnAutoSync = createToolbarButton(
+    strings.btnAutoSync,
+    strings.btnAutoSyncOnTitle(DEFAULT_TAB_NAME, false),
+    "ts-toolbar-btn--sync",
+  );
+  btnAutoSync.setAttribute("aria-pressed", "true");
+  const btnDeleteTab = createToolbarButton(
+    strings.btnDeleteTab,
+    strings.btnDeleteTabDisabledTitle,
+    "ts-toolbar-btn--danger",
+  );
 
   footerActions.appendChild(btnEnableAll);
   footerActions.appendChild(btnDisableAll);
   footerActions.appendChild(btnCopyActive);
   footerActions.appendChild(btnPasteGroup);
   footerActions.appendChild(btnClearAll);
+  footerActions.appendChild(footerSep);
+  footerActions.appendChild(btnAutoSync);
+  footerActions.appendChild(btnDeleteTab);
 
   footer.appendChild(countsLabel);
   footer.appendChild(footerActions);
@@ -863,7 +912,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   root.appendChild(liveRegion);
 
   let rawMode = false;
-  let tabs = [{ id: nextTabId(), name: DEFAULT_TAB_NAME, items: [], colors: null, inputName: null, autoSync: false, fetchState: "idle", fetchError: null }];
+  let tabs = [{ id: nextTabId(), name: DEFAULT_TAB_NAME, items: [], colors: null, inputName: null, autoSync: true, fetchState: "idle", fetchError: null }];
   let selectedTabIndex = 0;
   let tabElements = [];
   let pills = []; // Array<{ el, labelEl, editEl, removeBtn, tag, active, group, editing }>
@@ -881,10 +930,16 @@ function createTagSelectorWidget(node, inputName, inputData) {
   let colorPopoverCleanup = null;
   let groupPopoverCleanup = null;
   let tabPickerCleanup = null;
+  let activeConflictDialog = null;
+  let nodeConfiguring = false;
+  let reconcileRafId = null;
+  let conflictDialogUidCounter = 0;
   let tabWheelLockUntil = 0;
   let fetchUidCounter = 0;
   const fetchFeedbackTimers = new Map();
   const activeFetchCleanups = new Set();
+  const reconciledLinkIds = new Map();
+  const pendingReconcileTabIds = new Set();
   const tabInputWatchers = new Map(); // tab.id -> { tab, widget, el, readCurrentText, lastObservedText, cleanup }
   let tabInputPollTimer = null;
 
@@ -1036,7 +1091,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
       return;
     }
     const list = tabs.map((tab) =>
-      tab.inputName ? { name: tab.inputName, autoSync: Boolean(tab.autoSync) } : null,
+      tab.inputName
+        ? { name: tab.inputName, autoSync: Boolean(tab.autoSync), manualOnly: !tab.autoSync }
+        : null,
     );
     const hasAny = list.some((entry) => entry !== null);
     const hasEnabledFlag = typeof node?.properties?.ts_tab_inputs_enabled === "boolean";
@@ -1181,6 +1238,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
         return;
       }
       const nextText = entry.readCurrentText();
+      if (nextText === entry.lastObservedText) {
+        return;
+      }
       entry.lastObservedText = nextText;
       applyIncomingTextToTab(tab, nextText);
     };
@@ -1260,6 +1320,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
     writingBackToUpstream = true;
     try {
+      if (watcherEntry) {
+        watcherEntry.lastObservedText = formatted;
+      }
       targetWidget.value = formatted;
       if (el && "value" in el && el.value !== formatted) {
         el.value = formatted;
@@ -1329,9 +1392,11 @@ function createTagSelectorWidget(node, inputName, inputData) {
       node.removeInput(idx);
     }
     tab.inputName = null;
-    tab.autoSync = false;
+    tab.autoSync = true;
     tab.fetchState = "idle";
     tab.fetchError = null;
+    reconciledLinkIds.delete(tab.id);
+    pendingReconcileTabIds.delete(tab.id);
     syncTabInputsToProperties();
     node?.setDirtyCanvas?.(true, true);
   };
@@ -1344,8 +1409,8 @@ function createTagSelectorWidget(node, inputName, inputData) {
       const entry = saved[idx];
       if (entry && typeof entry.name === "string" && entry.name.trim()) {
         tab.inputName = entry.name.trim();
-        if (typeof entry.autoSync === "boolean") {
-          tab.autoSync = Boolean(tab.autoSync || entry.autoSync);
+        if (entry.manualOnly === true || entry.locked === true) {
+          tab.autoSync = false;
         }
         findNodeInputForTab(tab);
       } else if (tab.inputName) {
@@ -1399,6 +1464,376 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
   };
 
+  const isGraphConfiguring = () =>
+    Boolean(app?.configuringGraph || node?.graph?._configuring || nodeConfiguring);
+
+  const snapshotKnownTabLinks = () => {
+    for (const tab of tabs) {
+      const inp = findNodeInputForTab(tab);
+      if (inp?.link != null) {
+        reconciledLinkIds.set(tab.id, inp.link);
+      } else {
+        reconciledLinkIds.delete(tab.id);
+      }
+    }
+  };
+
+  const formatTabTextForUpstream = (tab) => {
+    const items = tabs[selectedTabIndex] === tab ? getLiveActiveTabItems() : tab.items;
+    const preserveGroups =
+      isPreserveGroupsEnabled() || items.some((it) => (Number(it.group) || 0) > 0);
+    return formatTagStates(items, {
+      includeInactive: true,
+      separator: ", ",
+      preserveGroups,
+    });
+  };
+
+  const readUpstreamText = (upstream) => {
+    if (!upstream) {
+      return "";
+    }
+    if (!upstream.writable) {
+      return String(upstream.text ?? "");
+    }
+    const el = getWidgetInputElement(upstream.widget);
+    if (el && "value" in el) {
+      return String(el.value ?? "");
+    }
+    return String(upstream.widget?.value ?? "");
+  };
+
+  const getOriginNodeTitle = (originNode) =>
+    String(originNode?.title || originNode?.comfyClass || originNode?.type || "Connected node");
+
+  const closeActiveConflictDialog = () => {
+    if (activeConflictDialog) {
+      const dlg = activeConflictDialog;
+      activeConflictDialog = null;
+      if (dlg.open && typeof dlg.close === "function") {
+        dlg.close("cancel");
+      } else {
+        dlg.remove();
+      }
+    }
+  };
+
+  const openSyncConflictDialog = ({ tabName, originTitle, tabText, upstreamText, writable }) =>
+    new Promise((resolve) => {
+      if (typeof document === "undefined" || typeof document.createElement !== "function") {
+        resolve("manual");
+        return;
+      }
+      closeActiveConflictDialog();
+
+      conflictDialogUidCounter += 1;
+      const titleId = `ts-sync-dialog-title-${conflictDialogUidCounter}`;
+
+      const dialog = document.createElement("dialog");
+      dialog.className = "ts-sync-dialog";
+      dialog.setAttribute("closedby", "any");
+      dialog.setAttribute("aria-labelledby", titleId);
+
+      const form = document.createElement("form");
+      form.method = "dialog";
+      form.className = "ts-sync-dialog-form";
+
+      const header = document.createElement("div");
+      header.className = "ts-sync-dialog-header";
+
+      const title = document.createElement("h1");
+      title.id = titleId;
+      title.className = "ts-sync-dialog-title";
+      title.textContent = strings.syncConflictTitle(tabName);
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "submit";
+      closeBtn.value = "cancel";
+      closeBtn.className = "ts-sync-dialog-close";
+      closeBtn.setAttribute("aria-label", strings.syncConflictClose);
+      closeBtn.textContent = "×";
+
+      header.appendChild(title);
+      header.appendChild(closeBtn);
+      form.appendChild(header);
+
+      const subtitle = document.createElement("p");
+      subtitle.className = "ts-sync-dialog-subtitle";
+      subtitle.textContent = strings.syncConflictSubtitle(originTitle);
+      form.appendChild(subtitle);
+
+      const previews = document.createElement("div");
+      previews.className = "ts-sync-dialog-previews";
+
+      const makePreviewCard = (labelText, rawText) => {
+        const card = document.createElement("div");
+        card.className = "ts-sync-dialog-card";
+
+        const cardHeader = document.createElement("div");
+        cardHeader.className = "ts-sync-dialog-card-header";
+
+        const labelEl = document.createElement("span");
+        labelEl.className = "ts-sync-dialog-card-label";
+        labelEl.textContent = labelText;
+
+        const count = expandTagItems(
+          parseTagStates(rawText, {
+            preserveGroups: isPreserveGroupsEnabled() || hasBlankLineGroups(rawText),
+            deduplicate: getDeduplicateEnabled(),
+          }),
+        ).length;
+        const countEl = document.createElement("span");
+        countEl.className = "ts-sync-dialog-card-count";
+        countEl.textContent = `${count} ${count === 1 ? "tag" : "tags"}`;
+
+        cardHeader.appendChild(labelEl);
+        cardHeader.appendChild(countEl);
+
+        const bodyEl = document.createElement("div");
+        bodyEl.className = "ts-sync-dialog-card-body";
+        const trimmed = String(rawText ?? "").trim();
+        if (trimmed) {
+          bodyEl.textContent = trimmed;
+        } else {
+          bodyEl.classList.add("ts-sync-dialog-card-body--empty");
+          bodyEl.textContent = strings.syncConflictEmpty;
+        }
+
+        card.appendChild(cardHeader);
+        card.appendChild(bodyEl);
+        return card;
+      };
+
+      previews.appendChild(makePreviewCard(strings.syncConflictTabLabel(tabName), tabText));
+      previews.appendChild(makePreviewCard(strings.syncConflictNodeLabel(originTitle), upstreamText));
+      form.appendChild(previews);
+
+      const actions = document.createElement("div");
+      actions.className = "ts-sync-dialog-actions";
+
+      const makeActionBtn = (value, label, titleText, extraClass = "", autoFocus = false) => {
+        const btn = document.createElement("button");
+        btn.type = "submit";
+        btn.value = value;
+        btn.className = extraClass ? `ts-sync-dialog-btn ${extraClass}` : "ts-sync-dialog-btn";
+        btn.textContent = label;
+        btn.title = titleText;
+        if (autoFocus) {
+          btn.autofocus = true;
+        }
+        return btn;
+      };
+
+      if (writable) {
+        actions.appendChild(
+          makeActionBtn(
+            "push",
+            strings.syncConflictBtnKeepTab,
+            strings.syncConflictBtnKeepTabTitle,
+            "ts-sync-dialog-btn--primary",
+          ),
+        );
+        actions.appendChild(
+          makeActionBtn(
+            "pull",
+            strings.syncConflictBtnUseNode,
+            strings.syncConflictBtnUseNodeTitle,
+          ),
+        );
+        actions.appendChild(
+          makeActionBtn(
+            "merge",
+            strings.syncConflictBtnMerge,
+            strings.syncConflictBtnMergeTitle,
+          ),
+        );
+        actions.appendChild(
+          makeActionBtn(
+            "manual",
+            strings.syncConflictBtnSeparate,
+            strings.syncConflictBtnSeparateTitle,
+            "ts-sync-dialog-btn--subtle",
+            true,
+          ),
+        );
+      } else {
+        actions.appendChild(
+          makeActionBtn(
+            "pull",
+            strings.syncConflictBtnUseNode,
+            strings.syncConflictBtnUseNodeTitle,
+            "ts-sync-dialog-btn--primary",
+          ),
+        );
+        actions.appendChild(
+          makeActionBtn(
+            "manual",
+            strings.syncConflictBtnSeparate,
+            strings.syncConflictBtnSeparateTitle,
+            "ts-sync-dialog-btn--subtle",
+            true,
+          ),
+        );
+      }
+
+      form.appendChild(actions);
+      dialog.appendChild(form);
+
+      // Keep canvas shortcuts from reacting while dialog is focused, without blocking native Escape.
+      dialog.addEventListener("pointerdown", (e) => e.stopPropagation());
+      dialog.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape") {
+          e.stopPropagation();
+        }
+      });
+      dialog.addEventListener("keyup", (e) => {
+        if (e.key !== "Escape") {
+          e.stopPropagation();
+        }
+      });
+
+      // Fallback light-dismiss for browsers without <dialog closedby="any">
+      if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype)) {
+        const outside = (e) => {
+          const r = dialog.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        let pressedOutside = false;
+        dialog.addEventListener("pointerdown", (e) => {
+          pressedOutside = outside(e);
+        });
+        dialog.addEventListener("pointerup", (e) => {
+          if (pressedOutside && outside(e)) {
+            dialog.close();
+          }
+        });
+      }
+
+      dialog.addEventListener(
+        "close",
+        () => {
+          const choice = dialog.returnValue || "manual";
+          dialog.returnValue = "";
+          if (activeConflictDialog === dialog) {
+            activeConflictDialog = null;
+          }
+          dialog.remove();
+          resolve(choice);
+        },
+        { once: true },
+      );
+
+      activeConflictDialog = dialog;
+      document.body.appendChild(dialog);
+      dialog.showModal();
+    });
+
+  const reconcileTabConnection = async (tab) => {
+    if (!tab || !tab.autoSync) {
+      if (tab) {
+        clearTabInputWatcher(tab.id);
+      }
+      return;
+    }
+    const inp = findNodeInputForTab(tab);
+    if (!inp || inp.link == null) {
+      clearTabInputWatcher(tab.id);
+      return;
+    }
+    const linkId = inp.link;
+    const upstream = resolveStaticUpstreamTextForLink(node, linkId);
+    if (!upstream || !upstream.widget) {
+      clearTabInputWatcher(tab.id);
+      return;
+    }
+
+    const upstreamText = readUpstreamText(upstream);
+    const tabText = formatTabTextForUpstream(tab);
+    const preserveGroups =
+      isPreserveGroupsEnabled() ||
+      hasBlankLineGroups(upstreamText) ||
+      (tabs[selectedTabIndex] === tab ? getLiveActiveTabItems() : tab.items).some(
+        (it) => (Number(it.group) || 0) > 0,
+      );
+    const dedupe = getDeduplicateEnabled();
+    const normalizedUpstream = formatTagStates(
+      parseTagStates(upstreamText, { preserveGroups, deduplicate: dedupe }),
+      { includeInactive: true, separator: ", ", preserveGroups },
+    );
+
+    if (normalizedUpstream === tabText) {
+      syncUpstreamWatcherForTab(tab, { pullInitial: false });
+      return;
+    }
+
+    if (tabText.trim() && !upstreamText.trim() && upstream.writable) {
+      syncUpstreamWatcherForTab(tab, { pullInitial: false });
+      writeTabBackToUpstream(tab);
+      announce(strings.announcedAutoFillUpstream(getOriginNodeTitle(upstream.node), tab.name));
+      return;
+    }
+
+    if (!tabText.trim() && upstreamText.trim()) {
+      syncUpstreamWatcherForTab(tab, { pullInitial: true });
+      return;
+    }
+
+    clearTabInputWatcher(tab.id);
+    const choice = await openSyncConflictDialog({
+      tabName: tab.name,
+      originTitle: getOriginNodeTitle(upstream.node),
+      tabText,
+      upstreamText,
+      writable: Boolean(upstream.writable),
+    });
+
+    if (!tabs.includes(tab) || findNodeInputForTab(tab)?.link !== linkId || !tab.autoSync) {
+      return;
+    }
+
+    if (choice === "push" && upstream.writable) {
+      syncUpstreamWatcherForTab(tab, { pullInitial: false });
+      writeTabBackToUpstream(tab);
+    } else if (choice === "pull") {
+      syncUpstreamWatcherForTab(tab, { pullInitial: true });
+    } else if (choice === "merge" && upstream.writable) {
+      const currentItems = tabs[selectedTabIndex] === tab ? getLiveActiveTabItems() : tab.items;
+      const existingKeys = new Set(currentItems.map((it) => normalizeTagKey(it.tag)));
+      const incomingItems = parseTagStates(upstreamText, { preserveGroups, deduplicate: dedupe });
+      const mergedItems = [...currentItems];
+      for (const item of incomingItems) {
+        const key = normalizeTagKey(item.tag);
+        if (existingKeys.has(key)) {
+          continue;
+        }
+        existingKeys.add(key);
+        mergedItems.push(item);
+      }
+      tab.items = mergedItems;
+      const prevSyncing = syncingFromUpstream;
+      syncingFromUpstream = true;
+      try {
+        if (tabs[selectedTabIndex] === tab) {
+          quickInput.value = "";
+          loadTabIntoUI(selectedTabIndex);
+        }
+        renderTabBar();
+        notifyValueChange({ fromUpstream: true });
+      } finally {
+        syncingFromUpstream = prevSyncing;
+      }
+      syncUpstreamWatcherForTab(tab, { pullInitial: false });
+      writeTabBackToUpstream(tab);
+    } else {
+      tab.autoSync = false;
+      clearTabInputWatcher(tab.id);
+      syncTabInputsToProperties();
+      notifyValueChange({ fromUpstream: true });
+    }
+    renderTabBar();
+    updateFooterAndInput();
+  };
+
   const toggleTabAutoSync = (idx) => {
     const tab = tabs[idx];
     if (!tab || !tab.inputName || !findNodeInputForTab(tab)) {
@@ -1406,10 +1841,17 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
     tab.autoSync = !tab.autoSync;
     if (tab.autoSync) {
-      syncUpstreamWatcherForTab(tab, { pullInitial: true });
-    } else {
-      clearTabInputWatcher(tab.id);
+      const inp = findNodeInputForTab(tab);
+      if (inp?.link != null) {
+        reconciledLinkIds.set(tab.id, inp.link);
+      }
+      syncTabInputsToProperties();
+      renderTabBar();
+      notifyValueChange({ fromUpstream: true });
+      reconcileTabConnection(tab);
+      return;
     }
+    clearTabInputWatcher(tab.id);
     syncTabInputsToProperties();
     renderTabBar();
     notifyValueChange({ fromUpstream: true });
@@ -1639,9 +2081,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
       removeTabNodeInput(tab);
     } else {
       ensureTabNodeInput(tab);
-      syncUpstreamWatcherForTab(tab, { pullInitial: true });
+      syncUpstreamWatcherForTab(tab, { pullInitial: false });
     }
     renderTabBar();
+    updateFooterAndInput();
   };
 
   const applyAutoTabInputsState = (enabled) => {
@@ -1657,7 +2100,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       for (const tab of tabs) {
         ensureTabNodeInput(tab);
       }
-      syncAllTabInputWatchers({ pullInitial: true });
+      syncAllTabInputWatchers({ pullInitial: false });
     } else {
       for (const tab of tabs) {
         if (tab.inputName && !isTabInputConnected(tab)) {
@@ -1667,6 +2110,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
     syncTabInputsToProperties();
     renderTabBar();
+    updateFooterAndInput();
     node?.setDirtyCanvas?.(true, true);
   };
 
@@ -1691,6 +2135,18 @@ function createTagSelectorWidget(node, inputName, inputData) {
       applyAutoTabInputsState(Boolean(val));
       return res;
     };
+  };
+
+  const hookAdvancedWidgetOutlines = () => {
+    for (const w of node?.widgets || []) {
+      if (!w || !ADVANCED_WIDGET_NAMES.has(w.name) || w._tsOutlinePatched) {
+        continue;
+      }
+      w._tsOutlinePatched = true;
+      if (typeof w.getOutlineColor === "function") {
+        w.getOutlineColor = () => globalThis?.LiteGraph?.WIDGET_OUTLINE_COLOR || "#666";
+      }
+    }
   };
 
   const closeGroupPopover = ({ restoreFocus = false } = {}) => {
@@ -1772,7 +2228,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
   const getDeduplicateEnabled = () => {
     const w = node?.widgets?.find((item) => item?.name === "deduplicate");
-    return w ? Boolean(w.value) : true;
+    return w ? Boolean(w.value) : false;
   };
 
   const announce = (msg) => {
@@ -2010,6 +2466,30 @@ function createTagSelectorWidget(node, inputName, inputData) {
     btnDisableAll.disabled = rawMode || !hasActive;
     btnCopyActive.disabled = mode === "active_tab" ? !hasActive : allActive === 0;
     btnClearAll.disabled = !hasAny;
+
+    const activeTab = tabs[selectedTabIndex] ?? null;
+    const hasTabInput = Boolean(activeTab && activeTab.inputName && findNodeInputForTab(activeTab));
+    const autoSyncOn = Boolean(activeTab?.autoSync);
+    const linked = hasTabInput && isTabInputConnected(activeTab);
+
+    btnAutoSync.disabled = !hasTabInput;
+    btnAutoSync.setAttribute("aria-pressed", hasTabInput && autoSyncOn ? "true" : "false");
+    btnAutoSync.dataset.connected = linked ? "true" : "false";
+    const syncTitle = !hasTabInput
+      ? strings.btnAutoSyncNoInputTitle
+      : autoSyncOn
+        ? strings.btnAutoSyncOnTitle(activeTab.name, linked)
+        : strings.btnAutoSyncOffTitle(activeTab.name);
+    btnAutoSync.title = syncTitle;
+    btnAutoSync.setAttribute("aria-label", syncTitle);
+
+    const canDeleteTab = tabs.length > 1;
+    btnDeleteTab.disabled = !canDeleteTab;
+    const delTitle = canDeleteTab && activeTab
+      ? strings.btnDeleteTabTitle(activeTab.name)
+      : strings.btnDeleteTabDisabledTitle;
+    btnDeleteTab.title = delTitle;
+    btnDeleteTab.setAttribute("aria-label", delTitle);
 
     updateTabCountBadges();
 
@@ -3900,7 +4380,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       const used = tabs.map((t) => t.colors?.activeBg).filter(Boolean);
       initialColors = pickRandomTabColor(used);
     }
-    const created = { id: nextTabId(), name: candidate, items: [], colors: initialColors, inputName: null, autoSync: false, fetchState: "idle", fetchError: null };
+    const created = { id: nextTabId(), name: candidate, items: [], colors: initialColors, inputName: null, autoSync: true, fetchState: "idle", fetchError: null };
     tabs.push(created);
     selectedTabIndex = tabs.length - 1;
     if (getAutoTabInputsEnabled()) {
@@ -5481,6 +5961,16 @@ function createTagSelectorWidget(node, inputName, inputData) {
     e.stopPropagation();
     clearAllTags();
   });
+  btnAutoSync.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    toggleTabAutoSync(selectedTabIndex);
+  });
+  btnDeleteTab.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    deleteTab(selectedTabIndex, { focusRemaining: true });
+  });
 
   scrollArea.addEventListener("pointerdown", (e) => {
     if (e.button === 0 && !rawMode && (e.target === scrollArea || e.target === chipsContainer)) {
@@ -5700,16 +6190,17 @@ function createTagSelectorWidget(node, inputName, inputData) {
         items: tab.items || [],
         colors: null,
         inputName: null,
-        autoSync: Boolean(tab.autoSync),
+        autoSync: tab.autoSync !== false,
         fetchState: "idle",
         fetchError: null,
       }));
       if (tabs.length === 0) {
-        tabs = [{ id: nextTabId(), name: DEFAULT_TAB_NAME, items: [], colors: null, inputName: null, autoSync: false, fetchState: "idle", fetchError: null }];
+        tabs = [{ id: nextTabId(), name: DEFAULT_TAB_NAME, items: [], colors: null, inputName: null, autoSync: true, fetchState: "idle", fetchError: null }];
       }
       selectedTabIndex = Math.max(0, Math.min(parsed.activeIndex || 0, tabs.length - 1));
       hydrateTabColorsFromProperties();
       hydrateTabInputsFromProperties();
+      snapshotKnownTabLinks();
       applyActiveTabTheme();
       loadTabIntoUI(selectedTabIndex);
       renderTabBar();
@@ -5737,6 +6228,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     requestAnimationFrame(() => {
       hookOutputModeWidget();
       hookAutoTabInputsWidget();
+      hookAdvancedWidgetOutlines();
       hydrateTabInputsFromProperties();
       removeLegacyInputs();
       if (getAutoTabInputsEnabled()) {
@@ -5753,17 +6245,20 @@ function createTagSelectorWidget(node, inputName, inputData) {
     node._tsConfigureHooked = true;
     const origOnConfigure = typeof node.onConfigure === "function" ? node.onConfigure.bind(node) : null;
     node.onConfigure = function (info) {
+      nodeConfiguring = true;
       const res = origOnConfigure ? origOnConfigure(info) : undefined;
       applyNodeColors(root, node?.properties?.ts_colors);
       hydrateTabColorsFromProperties();
       hydrateTabInputsFromProperties();
       hookOutputModeWidget();
       hookAutoTabInputsWidget();
+      hookAdvancedWidgetOutlines();
       if (getAutoTabInputsEnabled()) {
         for (const tab of tabs) {
           ensureTabNodeInput(tab);
         }
       }
+      snapshotKnownTabLinks();
       applyActiveTabTheme();
       renderTabBar();
       syncAllTabInputWatchers({ pullInitial: false });
@@ -5771,10 +6266,14 @@ function createTagSelectorWidget(node, inputName, inputData) {
       if (typeof requestAnimationFrame === "function") {
         requestAnimationFrame(() => {
           removeLegacyInputs();
+          snapshotKnownTabLinks();
           syncAllTabInputWatchers({ pullInitial: false });
           renderTabBar();
         });
       }
+      setTimeout(() => {
+        nodeConfiguring = false;
+      }, 0);
       return res;
     };
 
@@ -5782,26 +6281,80 @@ function createTagSelectorWidget(node, inputName, inputData) {
       typeof node.onGraphConfigured === "function" ? node.onGraphConfigured.bind(node) : null;
     node.onGraphConfigured = function (...args) {
       const res = origOnGraphConfigured ? origOnGraphConfigured(...args) : undefined;
+      nodeConfiguring = false;
       hydrateTabInputsFromProperties();
       removeLegacyInputs();
       hookAutoTabInputsWidget();
+      hookAdvancedWidgetOutlines();
+      snapshotKnownTabLinks();
       syncAllTabInputWatchers({ pullInitial: false });
       renderTabBar();
       return res;
     };
 
+    const flushPendingReconciliations = () => {
+      reconcileRafId = null;
+      if (pendingReconcileTabIds.size === 0) {
+        return;
+      }
+      const queuedIds = Array.from(pendingReconcileTabIds);
+      pendingReconcileTabIds.clear();
+      for (const tabId of queuedIds) {
+        const tab = tabs.find((t) => t.id === tabId);
+        if (!tab) {
+          continue;
+        }
+        const inp = findNodeInputForTab(tab);
+        if (inp?.link == null) {
+          reconciledLinkIds.delete(tab.id);
+          clearTabInputWatcher(tab.id);
+          continue;
+        }
+        if (reconciledLinkIds.get(tab.id) === inp.link) {
+          continue;
+        }
+        const link = resolveGraphLinkForNode(node, inp.link);
+        const originNode = link ? resolveGraphNodeByIdForNode(node, link.origin_id) : null;
+        const originCls = String(originNode?.comfyClass ?? originNode?.type ?? "");
+        const upstream = resolveStaticUpstreamTextForLink(node, inp.link);
+        if (!upstream && originCls === "PrimitiveNode") {
+          continue;
+        }
+        reconciledLinkIds.set(tab.id, inp.link);
+        reconcileTabConnection(tab);
+      }
+      renderTabBar();
+      updateFooterAndInput();
+    };
+
     const origOnConnectionsChange =
       typeof node.onConnectionsChange === "function" ? node.onConnectionsChange.bind(node) : null;
-    node.onConnectionsChange = function (...args) {
-      const res = origOnConnectionsChange ? origOnConnectionsChange(...args) : undefined;
-      syncAllTabInputWatchers({ pullInitial: true });
-      renderTabBar();
-      if (typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(() => {
-          syncAllTabInputWatchers({ pullInitial: true });
-          renderTabBar();
-        });
+    node.onConnectionsChange = function (type, slotIndex, isConnected, linkInfo, ioSlot, ...rest) {
+      const res = origOnConnectionsChange
+        ? origOnConnectionsChange(type, slotIndex, isConnected, linkInfo, ioSlot, ...rest)
+        : undefined;
+      if (type === 1) {
+        const matchingTab = tabs.find((t) => findNodeInputIndexForTab(t) === slotIndex) ?? null;
+        if (matchingTab) {
+          if (isConnected && !isGraphConfiguring()) {
+            pendingReconcileTabIds.add(matchingTab.id);
+            if (reconcileRafId === null && typeof requestAnimationFrame === "function") {
+              reconcileRafId = requestAnimationFrame(flushPendingReconciliations);
+            }
+          } else if (!isConnected) {
+            reconciledLinkIds.delete(matchingTab.id);
+            pendingReconcileTabIds.delete(matchingTab.id);
+            clearTabInputWatcher(matchingTab.id);
+          }
+        }
       }
+      for (const tab of tabs) {
+        if (!pendingReconcileTabIds.has(tab.id)) {
+          syncUpstreamWatcherForTab(tab, { pullInitial: false });
+        }
+      }
+      renderTabBar();
+      updateFooterAndInput();
       return res;
     };
 
@@ -5875,6 +6428,13 @@ function createTagSelectorWidget(node, inputName, inputData) {
     closeColorPopover({ restoreFocus: false });
     closeGroupPopover({ restoreFocus: false });
     closeTabPicker({ restoreFocus: false });
+    closeActiveConflictDialog();
+    if (reconcileRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(reconcileRafId);
+      reconcileRafId = null;
+    }
+    pendingReconcileTabIds.clear();
+    reconciledLinkIds.clear();
     displayModeListeners.delete(onGlobalDisplayModeChange);
     for (const timer of fetchFeedbackTimers.values()) {
       clearTimeout(timer);
@@ -5914,6 +6474,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   } else {
     hydrateTabColorsFromProperties();
     hydrateTabInputsFromProperties();
+    snapshotKnownTabLinks();
     applyActiveTabTheme();
     renderTabBar();
     syncAllTabInputWatchers({ pullInitial: false });
@@ -5922,7 +6483,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
   return {
     widget,
-    minWidth: 340,
+    minWidth: 440,
     minHeight: 165,
   };
 }

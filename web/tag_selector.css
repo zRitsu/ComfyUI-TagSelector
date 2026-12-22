@@ -891,6 +891,37 @@
   color: #ffffff;
 }
 
+.ts-footer-sep {
+  width: 1px;
+  height: 13px;
+  background-color: #2b303c;
+  margin: 0 1px;
+  flex-shrink: 0;
+}
+
+.ts-toolbar-btn--sync[aria-pressed="true"]:not(:disabled) {
+  background-color: rgba(34, 197, 94, 0.16);
+  border-color: rgba(74, 222, 128, 0.48);
+  color: #86efac;
+  font-weight: 500;
+}
+
+.ts-toolbar-btn--sync[aria-pressed="true"]:hover:not(:disabled) {
+  background-color: rgba(34, 197, 94, 0.26);
+  border-color: #4ade80;
+  color: #dcfce7;
+}
+
+.ts-toolbar-btn--sync[aria-pressed="true"][data-connected="true"]:not(:disabled) {
+  background-color: rgba(22, 163, 74, 0.26);
+  border-color: #4ade80;
+  color: #bbf7d0;
+}
+
+.ts-toolbar-btn--sync[aria-pressed="false"]:not(:disabled) {
+  color: #94a3b8;
+}
+
 .ts-context-menu {
   position: fixed;
   z-index: 10000;
@@ -1246,6 +1277,12 @@
     border-color: Highlight;
     color: HighlightText;
   }
+
+  .ts-toolbar-btn--sync[aria-pressed="true"]:not(:disabled) {
+    background-color: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+  }
 }
 
 /* Tab picker popover (combo mode) */
@@ -1549,4 +1586,215 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+/* Sync conflict modal dialog */
+
+.ts-sync-dialog {
+  width: min(460px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  border: 1px solid #2e3445;
+  border-radius: 10px;
+  background-color: #181b24;
+  color: #e2e8f0;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.68);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.ts-sync-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.ts-sync-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.ts-sync-dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.ts-sync-dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 16px;
+  margin: 0;
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+
+.ts-sync-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ts-sync-dialog-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #f8fafc;
+}
+
+.ts-sync-dialog-close {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ts-sync-dialog-close:hover {
+  background-color: #252b3b;
+  color: #ffffff;
+}
+
+.ts-sync-dialog-close:focus-visible,
+.ts-sync-dialog-btn:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+.ts-sync-dialog-subtitle {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #94a3b8;
+}
+
+.ts-sync-dialog-previews {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ts-sync-dialog-card {
+  background-color: #101218;
+  border: 1px solid #2b303c;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ts-sync-dialog-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ts-sync-dialog-card-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd5e1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ts-sync-dialog-card-count {
+  font-size: 10px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.ts-sync-dialog-card-body {
+  font-size: 11px;
+  line-height: 1.45;
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 76px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #64748b #101218;
+}
+
+.ts-sync-dialog-card-body--empty {
+  color: #64748b;
+  font-style: italic;
+}
+
+.ts-sync-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+
+.ts-sync-dialog-btn {
+  border: 1px solid #303645;
+  border-radius: 6px;
+  background-color: #1f2430;
+  color: #e2e8f0;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.ts-sync-dialog-btn:hover {
+  background-color: #2d3444;
+  border-color: #475569;
+  color: #ffffff;
+}
+
+.ts-sync-dialog-btn--primary {
+  background-color: #1d4ed8;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+.ts-sync-dialog-btn--primary:hover {
+  background-color: #1e40af;
+  border-color: #60a5fa;
+}
+
+.ts-sync-dialog-btn--subtle {
+  background-color: transparent;
+  border-color: #2b303c;
+  color: #94a3b8;
+}
+
+.ts-sync-dialog-btn--subtle:hover {
+  background-color: #252b3b;
+  color: #e2e8f0;
+}
+
+/* Suppress ComfyUI Nodes 2.0 blue advanced-input ring on TagSelector's advanced widgets */
+.lg-node-widgets:has(.ts-widget-root) .ring.ring-primary {
+  --tw-ring-shadow: 0 0 #0000;
+}
+
+.lg-node-widgets:has(.ts-widget-root) .ring.ring-primary:focus-visible {
+  --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(1px + var(--tw-ring-offset-width)) var(--ring, currentcolor);
 }

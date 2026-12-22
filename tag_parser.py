@@ -216,7 +216,7 @@ def _find_group_name_separator(inner: str) -> int:
     return -1
 
 
-def parse_group_token(clean_tag: str, *, deduplicate: bool = True) -> dict | None:
+def parse_group_token(clean_tag: str, *, deduplicate: bool = False) -> dict | None:
     """Parse a balanced '<<...>>' group token into {'name': str, 'tags': [{'tag': str, 'active': bool}]}, or None."""
     raw = str(clean_tag or "").strip()
     if not (raw.startswith("<<") and raw.endswith(">>")):
@@ -330,7 +330,7 @@ def parse_tag_states(
     value,
     *,
     preserve_groups: bool = False,
-    deduplicate: bool = True,
+    deduplicate: bool = False,
 ) -> list[dict]:
     """Parse CSV/newline text or an iterable into [{'tag': str, 'active': bool, 'group': int}]."""
     if not value:
@@ -496,11 +496,11 @@ def parse_tabbed_tags(
     value,
     *,
     preserve_groups: bool = False,
-    deduplicate: bool = True,
+    deduplicate: bool = False,
 ) -> dict:
     """Parse plain or <<<TAB:name>>>-sectioned tags into {'tabs': [...], 'active_index': int}."""
     if not value:
-        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": [], "auto_sync": False}], "active_index": 0}
+        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": [], "auto_sync": True}], "active_index": 0}
 
     if not isinstance(value, str) or not has_tab_sections(value):
         items = parse_tag_states(
@@ -508,7 +508,7 @@ def parse_tabbed_tags(
             preserve_groups=preserve_groups,
             deduplicate=deduplicate,
         )
-        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": items, "auto_sync": False}], "active_index": 0}
+        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": items, "auto_sync": True}], "active_index": 0}
 
     sections: list[dict] = []
     leading_lines: list[str] = []
@@ -519,12 +519,12 @@ def parse_tabbed_tags(
         match = TAB_HEADER_RE.match(line)
         if match:
             if current is None and any(ln.strip() for ln in leading_lines):
-                sections.append({"name": DEFAULT_TAB_NAME, "lines": leading_lines, "auto_sync": False})
+                sections.append({"name": DEFAULT_TAB_NAME, "lines": leading_lines, "auto_sync": True})
                 leading_lines = []
             tab_num = len(sections) + 1
             flags = match.group(1) or ""
             tab_name = sanitize_tab_name(match.group(2), f"Tab {tab_num}")
-            current = {"name": tab_name, "lines": [], "auto_sync": "@" in flags}
+            current = {"name": tab_name, "lines": [], "auto_sync": "!" not in flags}
             sections.append(current)
             if "*" in flags and active_index is None:
                 active_index = len(sections) - 1
@@ -539,7 +539,7 @@ def parse_tabbed_tags(
             preserve_groups=preserve_groups,
             deduplicate=deduplicate,
         )
-        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": items, "auto_sync": False}], "active_index": 0}
+        return {"tabs": [{"name": DEFAULT_TAB_NAME, "items": items, "auto_sync": True}], "active_index": 0}
 
     tabs = [
         {
@@ -549,7 +549,7 @@ def parse_tabbed_tags(
                 preserve_groups=preserve_groups,
                 deduplicate=deduplicate,
             ),
-            "auto_sync": bool(sec.get("auto_sync", False)),
+            "auto_sync": bool(sec.get("auto_sync", True)),
         }
         for sec in sections
     ]
@@ -573,7 +573,7 @@ def format_tabbed_tags(
     if (
         len(tabs) == 1
         and sanitize_tab_name(tabs[0].get("name", "")) == DEFAULT_TAB_NAME
-        and not tabs[0].get("auto_sync")
+        and tabs[0].get("auto_sync", True)
     ):
         return format_tag_states(
             tabs[0].get("items", []),
@@ -585,7 +585,7 @@ def format_tabbed_tags(
     lines: list[str] = []
     for idx, tab in enumerate(tabs):
         name = sanitize_tab_name(tab.get("name", ""), f"Tab {idx + 1}")
-        flags = ("*" if idx == clamped_active else "") + ("@" if tab.get("auto_sync") else "")
+        flags = ("*" if idx == clamped_active else "") + ("!" if not tab.get("auto_sync", True) else "")
         lines.append(f"<<<TAB{flags}:{name}>>>")
         body = format_tag_states(
             tab.get("items", []),
@@ -603,7 +603,7 @@ def _process_selected_tabs(
     *,
     separator: str = ", ",
     preserve_groups: bool = False,
-    deduplicate: bool = True,
+    deduplicate: bool = False,
 ) -> tuple[str, str, str]:
     """Expand and format selected tabs into (active, inactive, raw)."""
     sep = ", " if separator is None else str(separator)
@@ -679,14 +679,14 @@ def apply_tab_inputs(
     tab_inputs: dict[str, str] | None,
     *,
     preserve_groups: bool = False,
-    deduplicate: bool = True,
+    deduplicate: bool = False,
 ) -> dict[str, str]:
     """Overlay incoming dynamic per-tab STRING inputs onto ``parsed_tabs`` in place."""
     if not tab_inputs:
         return {}
     applied: dict[str, str] = {}
     for tab in parsed_tabs.get("tabs", []):
-        if not tab.get("auto_sync"):
+        if not tab.get("auto_sync", True):
             continue
         name = tab.get("name", DEFAULT_TAB_NAME)
         val = _resolve_tab_input_value(name, tab_inputs)
@@ -706,7 +706,7 @@ def process_tag_selector(
     *,
     separator: str = ", ",
     preserve_groups: bool = False,
-    deduplicate: bool = True,
+    deduplicate: bool = False,
     tab_output_mode: str = "all_tabs",
     tab_inputs: dict[str, str] | None = None,
 ) -> tuple[str, str, str]:

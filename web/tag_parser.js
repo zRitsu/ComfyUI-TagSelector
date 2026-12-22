@@ -344,7 +344,7 @@ function findGroupNameSeparator(inner) {
  * @returns {{ name: string, tags: Array<{ tag: string, active: boolean }> } | null}
  */
 export function parseGroupToken(cleanTag, options = {}) {
-  const deduplicate = options.deduplicate !== undefined ? Boolean(options.deduplicate) : true;
+  const deduplicate = Boolean(options.deduplicate);
   const raw = String(cleanTag ?? "").trim();
   if (!raw.startsWith("<<") || !raw.endsWith(">>")) {
     return null;
@@ -501,7 +501,7 @@ function parseBlockTokens(block) {
  */
 export function parseTagStates(value, options = {}) {
   const preserveGroups = Boolean(options.preserveGroups);
-  const deduplicate = options.deduplicate !== undefined ? Boolean(options.deduplicate) : true;
+  const deduplicate = Boolean(options.deduplicate);
 
   if (!value) {
     return [];
@@ -700,15 +700,15 @@ export function formatTagStates(items, options = {}) {
  */
 export function parseTabbedTags(value, options = {}) {
   const preserveGroups = Boolean(options.preserveGroups);
-  const deduplicate = options.deduplicate !== undefined ? Boolean(options.deduplicate) : true;
+  const deduplicate = Boolean(options.deduplicate);
 
   if (!value) {
-    return { tabs: [{ name: DEFAULT_TAB_NAME, items: [], autoSync: false }], activeIndex: 0 };
+    return { tabs: [{ name: DEFAULT_TAB_NAME, items: [], autoSync: true }], activeIndex: 0 };
   }
 
   if (typeof value !== "string" || !hasTabSections(value)) {
     const items = parseTagStates(value, { preserveGroups, deduplicate });
-    return { tabs: [{ name: DEFAULT_TAB_NAME, items, autoSync: false }], activeIndex: 0 };
+    return { tabs: [{ name: DEFAULT_TAB_NAME, items, autoSync: true }], activeIndex: 0 };
   }
 
   const sections = [];
@@ -720,13 +720,13 @@ export function parseTabbedTags(value, options = {}) {
     const match = TAB_HEADER_RE.exec(line);
     if (match) {
       if (!current && leadingLines.some((ln) => ln.trim())) {
-        sections.push({ name: DEFAULT_TAB_NAME, lines: leadingLines, autoSync: false });
+        sections.push({ name: DEFAULT_TAB_NAME, lines: leadingLines, autoSync: true });
         leadingLines = [];
       }
       const tabNum = sections.length + 1;
       const flags = match[1] || "";
       const tabName = sanitizeTabName(match[2], `Tab ${tabNum}`);
-      current = { name: tabName, lines: [], autoSync: flags.includes("@") };
+      current = { name: tabName, lines: [], autoSync: !flags.includes("!") };
       sections.push(current);
       if (flags.includes("*") && activeIndex === null) {
         activeIndex = sections.length - 1;
@@ -740,13 +740,13 @@ export function parseTabbedTags(value, options = {}) {
 
   if (sections.length === 0) {
     const items = parseTagStates(value, { preserveGroups, deduplicate });
-    return { tabs: [{ name: DEFAULT_TAB_NAME, items, autoSync: false }], activeIndex: 0 };
+    return { tabs: [{ name: DEFAULT_TAB_NAME, items, autoSync: true }], activeIndex: 0 };
   }
 
   const tabs = sections.map((sec) => ({
     name: sec.name,
     items: parseTagStates(sec.lines.join("\n"), { preserveGroups, deduplicate }),
-    autoSync: Boolean(sec.autoSync),
+    autoSync: sec.autoSync !== false,
   }));
 
   const resolvedActive =
@@ -773,7 +773,7 @@ export function formatTabbedTags(tabs, options = {}) {
   if (
     tabs.length === 1 &&
     sanitizeTabName(tabs[0]?.name ?? "") === DEFAULT_TAB_NAME &&
-    !tabs[0]?.autoSync
+    tabs[0]?.autoSync !== false
   ) {
     return formatTagStates(tabs[0]?.items ?? [], {
       includeInactive,
@@ -785,7 +785,7 @@ export function formatTabbedTags(tabs, options = {}) {
   const lines = [];
   tabs.forEach((tab, idx) => {
     const name = sanitizeTabName(tab?.name ?? "", `Tab ${idx + 1}`);
-    const flags = (idx === activeIndex ? "*" : "") + (tab?.autoSync ? "@" : "");
+    const flags = (idx === activeIndex ? "*" : "") + (tab?.autoSync === false ? "!" : "");
     lines.push(`<<<TAB${flags}:${name}>>>`);
     const body = formatTagStates(tab?.items ?? [], {
       includeInactive,
@@ -810,7 +810,7 @@ export function buildGroupItemFromText(rawText, options = {}) {
   if (!text) {
     return null;
   }
-  const deduplicate = options.deduplicate !== undefined ? Boolean(options.deduplicate) : true;
+  const deduplicate = Boolean(options.deduplicate);
   const group = Number(options.group ?? 0) || 0;
 
   let parsed;
