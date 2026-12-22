@@ -4,7 +4,7 @@ An interactive, pill-based tag selector custom node pack for **ComfyUI**. Type c
 
 ## Demo
 
-[▶ Watch the demo video](docs/videos/demo.mp4)
+https://github.com/user-attachments/assets/71fd86c7-66cb-4209-bbbf-1df32e75b4cb
 
 ## Screenshots
 
