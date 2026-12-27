@@ -6,8 +6,40 @@ import re
 from typing import Iterable
 
 INACTIVE_TAG_PREFIX = "~"
+NEGATIVE_TAG_PREFIX = "!"
+TAG_STATES = ("active", "inactive", "negative")
 DEFAULT_TAB_NAME = "Tags"
 TAB_HEADER_RE = re.compile(r"^\s*<<<TAB([*!@]*):(.*)>>>\s*$")
+
+
+def resolve_tag_state(item_or_state, *, default: str = "active") -> str:
+    """Resolve 'active' | 'inactive' | 'negative' from a dict or state string."""
+    if isinstance(item_or_state, str):
+        raw = item_or_state.strip().lower()
+        if raw in TAG_STATES:
+            return raw
+        return default
+    if isinstance(item_or_state, dict):
+        state = item_or_state.get("state")
+        if isinstance(state, str):
+            norm = state.strip().lower()
+            if norm in TAG_STATES:
+                return norm
+        if item_or_state.get("negative"):
+            return "negative"
+        if "active" in item_or_state and item_or_state["active"] is not None:
+            return "active" if bool(item_or_state["active"]) else "inactive"
+    return default
+
+
+def parse_tag_token(token: str) -> tuple[str, str]:
+    """Strip whitespace and leading '~' / '!' markers, returning (clean_tag, state)."""
+    raw = str(token or "").strip()
+    if raw.startswith(INACTIVE_TAG_PREFIX):
+        return raw.lstrip(INACTIVE_TAG_PREFIX).strip(), "inactive"
+    if raw.startswith(NEGATIVE_TAG_PREFIX):
+        return raw.lstrip(NEGATIVE_TAG_PREFIX).strip(), "negative"
+    return raw, "active"
 
 
 def sanitize_tab_name(name: str, fallback: str = DEFAULT_TAB_NAME) -> str:
@@ -32,11 +64,9 @@ def normalize_tag_key(tag: str) -> str:
 
 
 def strip_tag_token(token: str) -> tuple[str, bool]:
-    """Strip whitespace and any leading '~' inactive marker, returning (clean_tag, is_active)."""
-    raw = str(token or "").strip()
-    if raw.startswith(INACTIVE_TAG_PREFIX):
-        return raw.lstrip(INACTIVE_TAG_PREFIX).strip(), False
-    return raw, True
+    """Strip whitespace and any leading '~' / '!' marker, returning (clean_tag, is_active)."""
+    clean, state = parse_tag_token(token)
+    return clean, state == "active"
 
 
 def sanitize_group_name(name: str) -> str:
@@ -217,7 +247,7 @@ def _find_group_name_separator(inner: str) -> int:
 
 
 def parse_group_token(clean_tag: str, *, deduplicate: bool = False) -> dict | None:
-    """Parse a balanced '<<...>>' group token into {'name': str, 'tags': [{'tag': str, 'active': bool}]}, or None."""
+    """Parse a balanced '<<...>>' group token into {'name': str, 'tags': [{'tag': str, 'active': bool, 'state': str}]}, or None."""
     raw = str(clean_tag or "").strip()
     if not (raw.startswith("<<") and raw.endswith(">>")):
         return None
@@ -248,7 +278,7 @@ def parse_group_token(clean_tag: str, *, deduplicate: bool = False) -> dict | No
     sub_tags: list[dict] = []
     seen: set[str] = set()
     for part in split_top_level_commas(body):
-        sub_clean, sub_active = strip_tag_token(part)
+        sub_clean, sub_state = parse_tag_token(part)
         if not sub_clean:
             continue
         if deduplicate:
@@ -256,24 +286,28 @@ def parse_group_token(clean_tag: str, *, deduplicate: bool = False) -> dict | No
             if key in seen:
                 continue
             seen.add(key)
-        sub_tags.append({"tag": sub_clean, "active": bool(sub_active)})
+        sub_tags.append({"tag": sub_clean, "active": sub_state == "active", "state": sub_state})
 
     if not sub_tags:
         return None
     return {"name": name, "tags": sub_tags}
 
 
-def format_group_token(name: str, sub_tags, *, active: bool = True) -> str:
-    """Format a tag group back to '<<tag1, ~tag2>>' or '<<Name:: tag1, ~tag2>>' (with leading '~' if inactive)."""
+def format_group_token(name: str, sub_tags, *, active: bool = True, state: str | None = None) -> str:
+    """Format a tag group back to '<<tag1, ~tag2, !tag3>>' or '<<Name:: ...>>' (with '~'/'!' outer prefix)."""
+    outer_state = state if state in TAG_STATES else ("active" if active else "inactive")
     tokens: list[str] = []
     for sub in sub_tags or []:
         tag = str(sub.get("tag") or "").strip()
         if not tag:
             continue
-        if sub.get("active", True):
-            tokens.append(tag)
-        else:
+        sub_state = resolve_tag_state(sub)
+        if sub_state == "inactive":
             tokens.append(f"{INACTIVE_TAG_PREFIX}{tag}")
+        elif sub_state == "negative":
+            tokens.append(f"{NEGATIVE_TAG_PREFIX}{tag}")
+        else:
+            tokens.append(tag)
     if not tokens:
         return ""
     body = ", ".join(tokens)
@@ -281,48 +315,61 @@ def format_group_token(name: str, sub_tags, *, active: bool = True) -> str:
     if clean_name:
         body = f"{clean_name}:: {body}"
     wrapped = f"<<{body}>>"
-    return wrapped if active else f"{INACTIVE_TAG_PREFIX}{wrapped}"
+    if outer_state == "inactive":
+        return f"{INACTIVE_TAG_PREFIX}{wrapped}"
+    if outer_state == "negative":
+        return f"{NEGATIVE_TAG_PREFIX}{wrapped}"
+    return wrapped
 
 
 def expand_tag_items(items) -> list[dict]:
-    """Expand any group items into flat [{'tag': str, 'active': bool, 'group': int}] entries."""
+    """Expand any group items into flat [{'tag': str, 'active': bool, 'state': str, 'group': int}] entries."""
     expanded: list[dict] = []
     for item in items or []:
         g_idx = int(item.get("group", 0) or 0)
         if item.get("is_group"):
-            outer_active = bool(item.get("active", True))
+            outer_state = resolve_tag_state(item)
             for sub in item.get("tags", []):
                 tag = str(sub.get("tag") or "").strip()
                 if not tag:
                     continue
+                if outer_state == "inactive":
+                    eff_state = "inactive"
+                elif outer_state == "negative":
+                    eff_state = "inactive" if resolve_tag_state(sub) == "inactive" else "negative"
+                else:
+                    eff_state = resolve_tag_state(sub)
                 expanded.append(
                     {
                         "tag": tag,
-                        "active": outer_active and bool(sub.get("active", True)),
+                        "active": eff_state == "active",
+                        "state": eff_state,
                         "group": g_idx,
                     }
                 )
         else:
             tag = str(item.get("tag") or "").strip()
             if tag:
+                eff_state = resolve_tag_state(item)
                 expanded.append(
                     {
                         "tag": tag,
-                        "active": bool(item.get("active", True)),
+                        "active": eff_state == "active",
+                        "state": eff_state,
                         "group": g_idx,
                     }
                 )
     return expanded
 
 
-def _parse_block_tokens(block: str) -> list[tuple[str, bool]]:
+def _parse_block_tokens(block: str) -> list[tuple[str, str]]:
     """Split a single group block across newlines and top-level commas."""
-    tokens: list[tuple[str, bool]] = []
+    tokens: list[tuple[str, str]] = []
     for line in str(block or "").splitlines():
         for part in split_top_level_commas(line):
-            clean, active = strip_tag_token(part)
+            clean, state = parse_tag_token(part)
             if clean:
-                tokens.append((clean, active))
+                tokens.append((clean, state))
     return tokens
 
 
@@ -332,19 +379,20 @@ def parse_tag_states(
     preserve_groups: bool = False,
     deduplicate: bool = False,
 ) -> list[dict]:
-    """Parse CSV/newline text or an iterable into [{'tag': str, 'active': bool, 'group': int}]."""
+    """Parse CSV/newline text or an iterable into [{'tag': str, 'active': bool, 'state': str, 'group': int}]."""
     if not value:
         return []
 
     out: list[dict] = []
     seen: set[str] = set()
 
-    def _add_item(clean: str, active: bool, group: int, group_meta: dict | None = None) -> None:
+    def _add_item(clean: str, state: str, group: int, group_meta: dict | None = None) -> None:
         if not clean and not group_meta:
             return
+        eff_state = state if state in TAG_STATES else "active"
         parsed_group = group_meta if group_meta is not None else parse_group_token(clean, deduplicate=deduplicate)
         if parsed_group is not None:
-            canonical = format_group_token(parsed_group["name"], parsed_group["tags"], active=True)
+            canonical = format_group_token(parsed_group["name"], parsed_group["tags"], state="active")
             if not canonical:
                 return
             if deduplicate:
@@ -355,7 +403,8 @@ def parse_tag_states(
             out.append(
                 {
                     "tag": canonical,
-                    "active": bool(active),
+                    "active": eff_state == "active",
+                    "state": eff_state,
                     "group": int(group),
                     "is_group": True,
                     "name": parsed_group["name"],
@@ -369,7 +418,7 @@ def parse_tag_states(
             if key in seen:
                 return
             seen.add(key)
-        out.append({"tag": clean, "active": bool(active), "group": int(group)})
+        out.append({"tag": clean, "active": eff_state == "active", "state": eff_state, "group": int(group)})
 
     if isinstance(value, str):
         text = value.strip()
@@ -378,11 +427,11 @@ def parse_tag_states(
         if preserve_groups:
             blocks = re.split(r"\n\s*\n", text)
             for g_idx, block in enumerate(blocks):
-                for clean, active in _parse_block_tokens(block):
-                    _add_item(clean, active, g_idx)
+                for clean, state in _parse_block_tokens(block):
+                    _add_item(clean, state, g_idx)
         else:
-            for clean, active in _parse_block_tokens(text):
-                _add_item(clean, active, 0)
+            for clean, state in _parse_block_tokens(text):
+                _add_item(clean, state, 0)
         return out
 
     raw_entries: Iterable = value if isinstance(value, (list, tuple, set)) else [value]
@@ -392,7 +441,7 @@ def parse_tag_states(
                 sub_tags = []
                 sub_seen: set[str] = set()
                 for sub in entry["tags"]:
-                    sub_clean, sub_tok_active = strip_tag_token(sub.get("tag") or sub.get("name") or "")
+                    sub_clean, sub_tok_state = parse_tag_token(sub.get("tag") or sub.get("name") or "")
                     if not sub_clean:
                         continue
                     if deduplicate:
@@ -400,33 +449,39 @@ def parse_tag_states(
                         if skey in sub_seen:
                             continue
                         sub_seen.add(skey)
-                    sub_active = bool(sub.get("active", sub_tok_active)) and sub_tok_active
-                    sub_tags.append({"tag": sub_clean, "active": sub_active})
+                    sub_state = sub_tok_state if sub_tok_state != "active" else resolve_tag_state(sub, default="active")
+                    sub_tags.append({"tag": sub_clean, "active": sub_state == "active", "state": sub_state})
                 if sub_tags:
                     group = int(entry.get("group", 0) or 0) if preserve_groups else 0
+                    outer_state = resolve_tag_state(entry, default="active")
                     _add_item(
                         "",
-                        bool(entry.get("active", True)),
+                        outer_state,
                         group,
                         {"name": sanitize_group_name(entry.get("name", "")), "tags": sub_tags},
                     )
                 continue
-            clean, tok_active = strip_tag_token(entry.get("tag") or entry.get("name") or "")
-            active = bool(entry.get("active", tok_active)) and tok_active
+            clean, tok_state = parse_tag_token(entry.get("tag") or entry.get("name") or "")
+            eff_state = tok_state if tok_state != "active" else resolve_tag_state(entry, default="active")
             group = int(entry.get("group", 0) or 0) if preserve_groups else 0
-            _add_item(clean, active, group)
+            _add_item(clean, eff_state, group)
         elif isinstance(entry, (tuple, list)) and len(entry) >= 2:
-            clean, tok_active = strip_tag_token(str(entry[0] or ""))
-            active = bool(entry[1]) and tok_active
+            clean, tok_state = parse_tag_token(str(entry[0] or ""))
+            second = entry[1]
+            if isinstance(second, str) and second.strip().lower() in TAG_STATES:
+                entry_state = second.strip().lower()
+            else:
+                entry_state = "active" if bool(second) else "inactive"
+            eff_state = tok_state if tok_state != "active" else entry_state
             group = int(entry[2]) if (preserve_groups and len(entry) >= 3) else 0
-            _add_item(clean, active, group)
+            _add_item(clean, eff_state, group)
         else:
             for sub in parse_tag_states(
                 str(entry or ""),
                 preserve_groups=preserve_groups,
                 deduplicate=False,
             ):
-                _add_item(sub["tag"], sub["active"], sub["group"] if preserve_groups else 0)
+                _add_item(sub["tag"], sub["state"], sub["group"] if preserve_groups else 0)
 
     return out
 
@@ -438,36 +493,38 @@ def format_tag_states(
     separator: str = ", ",
     preserve_groups: bool = False,
 ) -> str:
-    """Format tag state items into string output, optionally preserving '~' and '\\n\\n' groups."""
+    """Format tag state items into string output, optionally preserving '~', '!' and '\\n\\n' groups."""
     if not items:
         return ""
 
     sep = ", " if separator is None else str(separator)
 
     def _item_tokens(item: dict) -> list[str]:
+        item_state = resolve_tag_state(item)
         if item.get("is_group"):
             if include_inactive:
                 tok = format_group_token(
                     item.get("name", ""),
                     item.get("tags", []),
-                    active=bool(item.get("active", True)),
+                    state=item_state,
                 )
                 return [tok] if tok else []
-            if not item.get("active", True):
+            if item_state != "active":
                 return []
             return [
                 str(sub.get("tag") or "").strip()
                 for sub in item.get("tags", [])
-                if str(sub.get("tag") or "").strip() and sub.get("active", True)
+                if str(sub.get("tag") or "").strip() and resolve_tag_state(sub) == "active"
             ]
 
         tag = str(item.get("tag") or "").strip()
         if not tag:
             return []
-        if item.get("active", True):
+        if item_state == "active":
             return [tag]
         if include_inactive:
-            return [f"{INACTIVE_TAG_PREFIX}{tag}"]
+            prefix = NEGATIVE_TAG_PREFIX if item_state == "negative" else INACTIVE_TAG_PREFIX
+            return [f"{prefix}{tag}"]
         return []
 
     if not preserve_groups:
@@ -604,8 +661,8 @@ def _process_selected_tabs(
     separator: str = ", ",
     preserve_groups: bool = False,
     deduplicate: bool = False,
-) -> tuple[str, str, str]:
-    """Expand and format selected tabs into (active, inactive, raw)."""
+) -> tuple[str, str, str, str]:
+    """Expand and format selected tabs into (active, inactive, raw, negative)."""
     sep = ", " if separator is None else str(separator)
 
     tag_items: list[dict] = []
@@ -616,13 +673,14 @@ def _process_selected_tabs(
             if deduplicate and key in seen_tags:
                 continue
             seen_tags.add(key)
+            state = resolve_tag_state(item)
             group = tab_idx * 10000 + int(item.get("group", 0) or 0) if preserve_groups else 0
-            tag_items.append({"tag": item["tag"], "active": bool(item.get("active", True)), "group": group})
+            tag_items.append({"tag": item["tag"], "active": state == "active", "state": state, "group": group})
 
     active_items = [
-        {"tag": it["tag"], "active": True, "group": it["group"]}
+        {"tag": it["tag"], "active": True, "state": "active", "group": it["group"]}
         for it in tag_items
-        if it.get("active", True)
+        if it["state"] == "active"
     ]
     active_tags = format_tag_states(
         active_items,
@@ -632,12 +690,24 @@ def _process_selected_tabs(
     )
 
     inactive_items = [
-        {"tag": it["tag"], "active": True, "group": it["group"]}
+        {"tag": it["tag"], "active": True, "state": "active", "group": it["group"]}
         for it in tag_items
-        if not it.get("active", True)
+        if it["state"] == "inactive"
     ]
     inactive_tags = format_tag_states(
         inactive_items,
+        include_inactive=False,
+        separator=sep,
+        preserve_groups=preserve_groups,
+    )
+
+    negative_items = [
+        {"tag": it["tag"], "active": True, "state": "active", "group": it["group"]}
+        for it in tag_items
+        if it["state"] == "negative"
+    ]
+    negative_tags = format_tag_states(
+        negative_items,
         include_inactive=False,
         separator=sep,
         preserve_groups=preserve_groups,
@@ -650,7 +720,7 @@ def _process_selected_tabs(
         preserve_groups=preserve_groups,
     )
 
-    return active_tags, inactive_tags, all_tags_raw
+    return active_tags, inactive_tags, all_tags_raw, negative_tags
 
 
 def _resolve_tab_input_value(tab_name: str, tab_inputs: dict[str, str] | None) -> str | None:
@@ -709,8 +779,8 @@ def process_tag_selector(
     deduplicate: bool = False,
     tab_output_mode: str = "all_tabs",
     tab_inputs: dict[str, str] | None = None,
-) -> tuple[str, str, str]:
-    """Process tag selector raw text into (active, inactive, raw)."""
+) -> tuple[str, str, str, str]:
+    """Process tag selector raw text into (active, inactive, raw, negative)."""
     parsed_tabs = parse_tabbed_tags(
         tags or "",
         preserve_groups=preserve_groups,

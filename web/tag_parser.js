@@ -4,8 +4,38 @@
  */
 
 export const INACTIVE_TAG_PREFIX = "~";
+export const NEGATIVE_TAG_PREFIX = "!";
+export const TAG_STATES = ["active", "inactive", "negative"];
 export const DEFAULT_TAB_NAME = "Tags";
 export const TAB_HEADER_RE = /^\s*<<<TAB([*!@]*):(.*)>>>\s*$/;
+
+/**
+ * Resolve 'active' | 'inactive' | 'negative' from a tag item or state string.
+ * @param {unknown} itemOrState
+ * @param {"active"|"inactive"|"negative"} [fallback]
+ * @returns {"active"|"inactive"|"negative"}
+ */
+export function resolveTagState(itemOrState, fallback = "active") {
+  if (typeof itemOrState === "string") {
+    const raw = itemOrState.trim().toLowerCase();
+    return TAG_STATES.includes(raw) ? raw : fallback;
+  }
+  if (itemOrState && typeof itemOrState === "object") {
+    if (typeof itemOrState.state === "string") {
+      const norm = itemOrState.state.trim().toLowerCase();
+      if (TAG_STATES.includes(norm)) {
+        return norm;
+      }
+    }
+    if (itemOrState.negative) {
+      return "negative";
+    }
+    if (itemOrState.active !== undefined && itemOrState.active !== null) {
+      return itemOrState.active ? "active" : "inactive";
+    }
+  }
+  return fallback;
+}
 
 /**
  * Sanitize a tab name for safe header serialization.
@@ -47,17 +77,21 @@ export function normalizeTagKey(tag) {
 }
 
 /**
- * Strip whitespace and any leading '~' inactive marker, returning { tag, active }.
+ * Strip whitespace and any leading '~' / '!' marker, returning { tag, active, state }.
  * @param {string} token
- * @returns {{ tag: string, active: boolean }}
+ * @returns {{ tag: string, active: boolean, state: "active"|"inactive"|"negative" }}
  */
 export function stripTagToken(token) {
   const raw = String(token ?? "").trim();
   if (raw.startsWith(INACTIVE_TAG_PREFIX)) {
     const clean = raw.replace(/^~+/, "").trim();
-    return { tag: clean, active: false };
+    return { tag: clean, active: false, state: "inactive" };
   }
-  return { tag: raw, active: true };
+  if (raw.startsWith(NEGATIVE_TAG_PREFIX)) {
+    const clean = raw.replace(/^!+/, "").trim();
+    return { tag: clean, active: false, state: "negative" };
+  }
+  return { tag: raw, active: true, state: "active" };
 }
 
 /**
@@ -341,7 +375,7 @@ function findGroupNameSeparator(inner) {
  * Parse a balanced '<<...>>' group token into { name, tags }, or null.
  * @param {string} cleanTag
  * @param {{ deduplicate?: boolean }} [options]
- * @returns {{ name: string, tags: Array<{ tag: string, active: boolean }> } | null}
+ * @returns {{ name: string, tags: Array<{ tag: string, active: boolean, state: "active"|"inactive"|"negative" }> } | null}
  */
 export function parseGroupToken(cleanTag, options = {}) {
   const deduplicate = Boolean(options.deduplicate);
@@ -380,7 +414,7 @@ export function parseGroupToken(cleanTag, options = {}) {
   const subTags = [];
   const seen = new Set();
   for (const part of splitTopLevelCommas(body)) {
-    const { tag: subClean, active: subActive } = stripTagToken(part);
+    const { tag: subClean, state: subState } = stripTagToken(part);
     if (!subClean) {
       continue;
     }
@@ -391,7 +425,7 @@ export function parseGroupToken(cleanTag, options = {}) {
       }
       seen.add(key);
     }
-    subTags.push({ tag: subClean, active: Boolean(subActive) });
+    subTags.push({ tag: subClean, active: subState === "active", state: subState });
   }
 
   if (subTags.length === 0) {
@@ -401,21 +435,32 @@ export function parseGroupToken(cleanTag, options = {}) {
 }
 
 /**
- * Format a tag group back to '<<tag1, ~tag2>>' or '<<Name:: tag1, ~tag2>>' (prefixed with '~' if inactive).
+ * Format a tag group back to '<<tag1, ~tag2, !tag3>>' or '<<Name:: ...>>' (prefixed with '~'/'!' if non-active).
  * @param {string} name
- * @param {Array<{ tag: string, active?: boolean }>} subTags
- * @param {{ active?: boolean }} [options]
+ * @param {Array<{ tag: string, active?: boolean, state?: string }>} subTags
+ * @param {{ active?: boolean, state?: string }} [options]
  * @returns {string}
  */
 export function formatGroupToken(name, subTags, options = {}) {
-  const active = options.active !== undefined ? Boolean(options.active) : true;
+  const outerState = TAG_STATES.includes(options.state)
+    ? options.state
+    : options.active !== undefined
+      ? (options.active ? "active" : "inactive")
+      : "active";
   const tokens = [];
   for (const sub of subTags || []) {
     const tag = String(sub?.tag ?? "").trim();
     if (!tag) {
       continue;
     }
-    tokens.push(sub.active !== false ? tag : `${INACTIVE_TAG_PREFIX}${tag}`);
+    const subState = resolveTagState(sub);
+    if (subState === "inactive") {
+      tokens.push(`${INACTIVE_TAG_PREFIX}${tag}`);
+    } else if (subState === "negative") {
+      tokens.push(`${NEGATIVE_TAG_PREFIX}${tag}`);
+    } else {
+      tokens.push(tag);
+    }
   }
   if (tokens.length === 0) {
     return "";
@@ -426,37 +471,54 @@ export function formatGroupToken(name, subTags, options = {}) {
     body = `${cleanName}:: ${body}`;
   }
   const wrapped = `<<${body}>>`;
-  return active ? wrapped : `${INACTIVE_TAG_PREFIX}${wrapped}`;
+  if (outerState === "inactive") {
+    return `${INACTIVE_TAG_PREFIX}${wrapped}`;
+  }
+  if (outerState === "negative") {
+    return `${NEGATIVE_TAG_PREFIX}${wrapped}`;
+  }
+  return wrapped;
 }
 
 /**
- * Expand any group items into flat [{ tag, active, group }] entries.
+ * Expand any group items into flat [{ tag, active, state, group }] entries.
  * @param {Array<object>} items
- * @returns {Array<{ tag: string, active: boolean, group: number }>}
+ * @returns {Array<{ tag: string, active: boolean, state: "active"|"inactive"|"negative", group: number }>}
  */
 export function expandTagItems(items) {
   const expanded = [];
   for (const item of items || []) {
     const gIdx = Number(item?.group ?? 0) || 0;
     if (item?.isGroup) {
-      const outerActive = item.active !== false;
+      const outerState = resolveTagState(item);
       for (const sub of item.tags || []) {
         const tag = String(sub?.tag ?? "").trim();
         if (!tag) {
           continue;
         }
+        let effState;
+        if (outerState === "inactive") {
+          effState = "inactive";
+        } else if (outerState === "negative") {
+          effState = resolveTagState(sub) === "inactive" ? "inactive" : "negative";
+        } else {
+          effState = resolveTagState(sub);
+        }
         expanded.push({
           tag,
-          active: outerActive && sub.active !== false,
+          active: effState === "active",
+          state: effState,
           group: gIdx,
         });
       }
     } else {
       const tag = String(item?.tag ?? "").trim();
       if (tag) {
+        const effState = resolveTagState(item);
         expanded.push({
           tag,
-          active: item.active !== false,
+          active: effState === "active",
+          state: effState,
           group: gIdx,
         });
       }
@@ -494,10 +556,10 @@ function parseBlockTokens(block) {
 }
 
 /**
- * Parse CSV/newline text or an array into [{ tag, active, group }].
+ * Parse CSV/newline text or an array into [{ tag, active, state, group }].
  * @param {string|Array} value
  * @param {{ preserveGroups?: boolean, deduplicate?: boolean }} [options]
- * @returns {Array<{ tag: string, active: boolean, group: number }>}
+ * @returns {Array<{ tag: string, active: boolean, state: "active"|"inactive"|"negative", group: number }>}
  */
 export function parseTagStates(value, options = {}) {
   const preserveGroups = Boolean(options.preserveGroups);
@@ -510,13 +572,14 @@ export function parseTagStates(value, options = {}) {
   const out = [];
   const seen = new Set();
 
-  const addItem = (tag, active, group, groupMeta = null) => {
+  const addItem = (tag, state, group, groupMeta = null) => {
     if (!tag && !groupMeta) {
       return;
     }
+    const effState = TAG_STATES.includes(state) ? state : "active";
     const parsedGroup = groupMeta !== null ? groupMeta : parseGroupToken(tag, { deduplicate });
     if (parsedGroup !== null) {
-      const canonical = formatGroupToken(parsedGroup.name, parsedGroup.tags, { active: true });
+      const canonical = formatGroupToken(parsedGroup.name, parsedGroup.tags, { state: "active" });
       if (!canonical) {
         return;
       }
@@ -529,7 +592,8 @@ export function parseTagStates(value, options = {}) {
       }
       out.push({
         tag: canonical,
-        active: Boolean(active),
+        active: effState === "active",
+        state: effState,
         group: Number(group) || 0,
         isGroup: true,
         name: parsedGroup.name,
@@ -545,7 +609,7 @@ export function parseTagStates(value, options = {}) {
       }
       seen.add(key);
     }
-    out.push({ tag, active: Boolean(active), group: Number(group) || 0 });
+    out.push({ tag, active: effState === "active", state: effState, group: Number(group) || 0 });
   };
 
   if (typeof value === "string") {
@@ -557,12 +621,12 @@ export function parseTagStates(value, options = {}) {
       const blocks = text.split(/\r?\n\s*\r?\n/);
       blocks.forEach((block, gIdx) => {
         for (const item of parseBlockTokens(block)) {
-          addItem(item.tag, item.active, gIdx);
+          addItem(item.tag, item.state, gIdx);
         }
       });
     } else {
       for (const item of parseBlockTokens(text)) {
-        addItem(item.tag, item.active, 0);
+        addItem(item.tag, item.state, 0);
       }
     }
     return out;
@@ -575,7 +639,7 @@ export function parseTagStates(value, options = {}) {
           const subTags = [];
           const subSeen = new Set();
           for (const sub of entry.tags) {
-            const { tag: subClean, active: subTokActive } = stripTagToken(sub?.tag ?? sub?.name ?? "");
+            const { tag: subClean, state: subTokState } = stripTagToken(sub?.tag ?? sub?.name ?? "");
             if (!subClean) {
               continue;
             }
@@ -586,25 +650,26 @@ export function parseTagStates(value, options = {}) {
               }
               subSeen.add(skey);
             }
-            const subActive = (sub?.active !== undefined ? Boolean(sub.active) : subTokActive) && subTokActive;
-            subTags.push({ tag: subClean, active: subActive });
+            const subState = subTokState !== "active" ? subTokState : resolveTagState(sub, "active");
+            subTags.push({ tag: subClean, active: subState === "active", state: subState });
           }
           if (subTags.length > 0) {
             const group = preserveGroups ? Number(entry.group ?? 0) || 0 : 0;
-            addItem("", entry.active !== false, group, {
+            const outerState = resolveTagState(entry, "active");
+            addItem("", outerState, group, {
               name: sanitizeGroupName(entry.name ?? ""),
               tags: subTags,
             });
           }
           continue;
         }
-        const { tag, active: tokActive } = stripTagToken(entry.tag ?? entry.name ?? "");
-        const active = (entry.active !== undefined ? Boolean(entry.active) : tokActive) && tokActive;
+        const { tag, state: tokState } = stripTagToken(entry.tag ?? entry.name ?? "");
+        const effState = tokState !== "active" ? tokState : resolveTagState(entry, "active");
         const group = preserveGroups ? Number(entry.group ?? 0) || 0 : 0;
-        addItem(tag, active, group);
+        addItem(tag, effState, group);
       } else {
         for (const sub of parseTagStates(String(entry ?? ""), { preserveGroups, deduplicate: false })) {
-          addItem(sub.tag, sub.active, preserveGroups ? sub.group : 0, sub.isGroup ? { name: sub.name, tags: sub.tags } : null);
+          addItem(sub.tag, sub.state, preserveGroups ? sub.group : 0, sub.isGroup ? { name: sub.name, tags: sub.tags } : null);
         }
       }
     }
@@ -614,8 +679,8 @@ export function parseTagStates(value, options = {}) {
 }
 
 /**
- * Format tag items back to comma-separated text, preserving '~' and optional '\n\n' groups.
- * @param {Array<{ tag: string, active: boolean, group?: number }>} items
+ * Format tag items back to comma-separated text, preserving '~', '!' and optional '\n\n' groups.
+ * @param {Array<{ tag: string, active?: boolean, state?: string, group?: number }>} items
  * @param {{ includeInactive?: boolean, separator?: string, preserveGroups?: boolean }} [options]
  * @returns {string}
  */
@@ -629,20 +694,21 @@ export function formatTagStates(items, options = {}) {
   const preserveGroups = Boolean(options.preserveGroups);
 
   const itemTokens = (item) => {
+    const itemState = resolveTagState(item);
     if (item?.isGroup) {
       if (includeInactive) {
         const tok = formatGroupToken(item.name ?? "", item.tags ?? [], {
-          active: item.active !== false,
+          state: itemState,
         });
         return tok ? [tok] : [];
       }
-      if (item.active === false) {
+      if (itemState !== "active") {
         return [];
       }
       const out = [];
       for (const sub of item.tags || []) {
         const tag = String(sub?.tag ?? "").trim();
-        if (tag && sub.active !== false) {
+        if (tag && resolveTagState(sub) === "active") {
           out.push(tag);
         }
       }
@@ -653,11 +719,12 @@ export function formatTagStates(items, options = {}) {
     if (!tag) {
       return [];
     }
-    if (item.active !== false) {
+    if (itemState === "active") {
       return [tag];
     }
     if (includeInactive) {
-      return [`${INACTIVE_TAG_PREFIX}${tag}`];
+      const prefix = itemState === "negative" ? NEGATIVE_TAG_PREFIX : INACTIVE_TAG_PREFIX;
+      return [`${prefix}${tag}`];
     }
     return [];
   };
@@ -826,10 +893,16 @@ export function buildGroupItemFromText(rawText, options = {}) {
   }
 
   if (parsed.length === 1 && parsed[0].isGroup) {
+    const outerState = resolveTagState(parsed[0]);
     return {
       ...parsed[0],
+      active: outerState === "active",
+      state: outerState,
       group,
-      tags: (parsed[0].tags || []).map((sub) => ({ tag: sub.tag, active: sub.active !== false })),
+      tags: (parsed[0].tags || []).map((sub) => {
+        const subState = resolveTagState(sub);
+        return { tag: sub.tag, active: subState === "active", state: subState };
+      }),
     };
   }
 
@@ -848,7 +921,8 @@ export function buildGroupItemFromText(rawText, options = {}) {
       }
       seen.add(key);
     }
-    subTags.push({ tag: clean, active: item.active !== false });
+    const subState = resolveTagState(item);
+    subTags.push({ tag: clean, active: subState === "active", state: subState });
   }
 
   if (subTags.length === 0) {
@@ -856,8 +930,9 @@ export function buildGroupItemFromText(rawText, options = {}) {
   }
 
   return {
-    tag: formatGroupToken("", subTags, { active: true }),
+    tag: formatGroupToken("", subTags, { state: "active" }),
     active: true,
+    state: "active",
     group,
     isGroup: true,
     name: "",
@@ -866,8 +941,8 @@ export function buildGroupItemFromText(rawText, options = {}) {
 }
 
 /**
- * Merge disabled (~) states from previousItems onto incomingItems so manual fetches
- * preserve locally toggled-off tags, groups, and group sub-tags.
+ * Merge disabled (~) and negative (!) states from previousItems onto incomingItems so manual fetches
+ * preserve locally toggled tags, groups, and group sub-tags.
  * @param {Array<object>} incomingItems
  * @param {Array<object>} previousItems
  * @returns {Array<object>}
@@ -880,29 +955,34 @@ export function preserveDisabledTagStates(incomingItems, previousItems) {
     return incomingItems;
   }
 
-  const disabledFlatKeys = new Set();
+  const stateByFlatKey = new Map();
   for (const flat of expandTagItems(previousItems)) {
-    if (flat.active === false) {
-      disabledFlatKeys.add(normalizeTagKey(flat.tag));
+    const st = resolveTagState(flat);
+    if (st !== "active") {
+      stateByFlatKey.set(normalizeTagKey(flat.tag), st);
     }
   }
 
-  const disabledGroupKeys = new Set();
-  const disabledGroupNames = new Set();
+  const groupStateByKey = new Map();
+  const groupStateByName = new Map();
   for (const prev of previousItems) {
-    if (prev?.isGroup && prev.active === false) {
-      disabledGroupKeys.add(normalizeTagKey(prev.tag));
+    if (!prev?.isGroup) {
+      continue;
+    }
+    const st = resolveTagState(prev);
+    if (st !== "active") {
+      groupStateByKey.set(normalizeTagKey(prev.tag), st);
       const normName = normalizeTagKey(prev.name);
       if (normName) {
-        disabledGroupNames.add(normName);
+        groupStateByName.set(normName, st);
       }
     }
   }
 
   if (
-    disabledFlatKeys.size === 0 &&
-    disabledGroupKeys.size === 0 &&
-    disabledGroupNames.size === 0
+    stateByFlatKey.size === 0 &&
+    groupStateByKey.size === 0 &&
+    groupStateByName.size === 0
   ) {
     return incomingItems;
   }
@@ -913,29 +993,39 @@ export function preserveDisabledTagStates(incomingItems, previousItems) {
     }
     if (item.isGroup) {
       const nextSubTags = (item.tags || []).map((sub) => {
-        if (sub.active !== false && disabledFlatKeys.has(normalizeTagKey(sub.tag))) {
-          return { ...sub, active: false };
+        const subState = resolveTagState(sub);
+        if (subState === "active") {
+          const preserved = stateByFlatKey.get(normalizeTagKey(sub.tag));
+          if (preserved) {
+            return { ...sub, active: false, state: preserved };
+          }
         }
-        return sub;
+        return { ...sub, active: subState === "active", state: subState };
       });
       const normGroupKey = normalizeTagKey(item.tag);
       const normGroupName = normalizeTagKey(item.name);
-      const nextActive =
-        item.active === false ||
-        disabledGroupKeys.has(normGroupKey) ||
-        (Boolean(normGroupName) && disabledGroupNames.has(normGroupName))
-          ? false
-          : true;
-      const canonical = formatGroupToken(item.name ?? "", nextSubTags, { active: true });
+      const curState = resolveTagState(item);
+      const nextState =
+        curState !== "active"
+          ? curState
+          : groupStateByKey.get(normGroupKey) ??
+            (normGroupName ? groupStateByName.get(normGroupName) : null) ??
+            "active";
+      const canonical = formatGroupToken(item.name ?? "", nextSubTags, { state: "active" });
       return {
         ...item,
         tag: canonical || item.tag,
-        active: nextActive,
+        active: nextState === "active",
+        state: nextState,
         tags: nextSubTags,
       };
     }
-    if (item.active !== false && disabledFlatKeys.has(normalizeTagKey(item.tag))) {
-      return { ...item, active: false };
+    const curState = resolveTagState(item);
+    if (curState === "active") {
+      const preserved = stateByFlatKey.get(normalizeTagKey(item.tag));
+      if (preserved) {
+        return { ...item, active: false, state: preserved };
+      }
     }
     return item;
   });

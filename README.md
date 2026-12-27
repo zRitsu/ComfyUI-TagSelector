@@ -1,6 +1,6 @@
 # ComfyUI-TagSelector
 
-An interactive, pill-based tag selector custom node pack for **ComfyUI**. Type comma-separated tags directly into the widget or wire upstream `STRING` nodes into automatic per-tab inputs with live bidirectional sync, toggle individual tags on or off with a single click (`~disabled`), rename tags inline, reorder them via drag-and-drop or keyboard shortcuts, organize with tabs and expandable groups, and optionally encode directly with CLIP.
+An interactive, pill-based tag selector custom node pack for **ComfyUI**. Type comma-separated tags directly into the widget or wire upstream `STRING` nodes into automatic per-tab inputs with live bidirectional sync, toggle individual tags on or off with a single click (`~disabled`), send tags directly to a dedicated negative prompt output with `Ctrl + Click` (`!negative`, configurable modifier & colors), rename tags inline, reorder them via drag-and-drop or keyboard shortcuts, organize with tabs and expandable groups, and optionally encode directly with CLIP.
 
 ## Demo
 
@@ -20,7 +20,8 @@ https://github.com/user-attachments/assets/71fd86c7-66cb-4209-bbbf-1df32e75b4cb
 
 - **Interactive Pill UI**: Clickable tag pills act as toggles (`active` vs `~disabled`), preserving disabled tags across saves without deleting them.
 - **Per-Tab Node Text Inputs, Auto-Sync & Manual Fetch**: With **`auto_tab_inputs`** enabled by default under *Advanced inputs*, every tab automatically exposes a matching `STRING` input socket (creating/renaming/removing sockets as tabs change, and togglable per tab via right-click → *Node text input*). By default tabs use **Auto-sync (`⇄`)** for live bidirectional sync and execution-time overlay: connecting an empty editable text node automatically fills it with the tab's current tags, connecting a populated node to an empty tab pulls its text in, and if both sides already contain different text a prompt lets you **Keep Tag Selector**, **Use connected node**, **Merge both**, or **Keep separate** (switching that tab to Manual Fetch). You can switch any tab to **Manual Fetch (`↻`)** via right-click → *Auto-sync with node input* to pull tags on demand — instantly from editable/static nodes (such as `Text (Multiline)`, `PrimitiveNode`, or another `TagSelector`, including through `Reroute`), or via on-demand ComfyUI **partial execution** for computed/dynamic upstream nodes (using the internal `TagSelectorFetchSink` helper so only that branch executes) — while **preserving any locally disabled (`~`) tag states**.
-- **Custom Colors (Global, Per-Node & Per-Tab)**: Customize active/disabled tag switch background and font colors plus general widget text color globally in ComfyUI Settings (`Tag Selector → Appearance`), as a per-node default, or individually per tab (with presets, color dots on tabs, and an optional **Random color on new tabs** toggle).
+- **Negative Prompt Tags (`!tag`)**: Hold **`Ctrl`** and click any tag pill (or press `Ctrl + Space` / `Ctrl + Enter`, or use right-click → *Move to negative prompt (!)*) to route it directly into dedicated `negative_tags` (and `negative_conditioning` on the CLIP Encode node) outputs with its own background fill, outline, and `−` badge. The modifier key (`Ctrl`, `Shift`, or `Alt`) is configurable under *ComfyUI Settings → Tag Selector → Interaction → Negative tag click modifier*, and the background/text/outline colors are customizable globally, per-node, and per-tab.
+- **Custom Colors (Global, Per-Node & Per-Tab)**: Customize active/disabled/negative tag switch background, font, and negative outline colors plus general widget text color globally in ComfyUI Settings (`Tag Selector → Appearance`), as a per-node default, or individually per tab (with presets, color dots on tabs, and an optional **Random color on new tabs** toggle).
 - **Tag Tabs & Display Modes**: Organize tags across multiple tabs (create with `+`, click to switch, double-click or `F2` to rename inline, drag or `Alt + ←` / `Alt + →` to reorder, duplicate/delete via right-click or `×`). Defaults to **Combo box** (compact dropdown selector flanked by `‹` / `›` previous/next buttons, with search filter when 6+ tabs exist), and can be switched to **Tabs** (scrollable single row) using the header view-mode button, right-click menu, or ComfyUI Settings (`Tag Selector → Appearance → Tab bar display mode`).
 - **Flexible Tab Output Mode**: Combine active tags from all tabs by default (`tab_output_mode = "all_tabs"`), or switch to `"active_tab"` to output only the currently selected tab.
 - **Inline Entry & Paste**: Type into `+ add tag…` and press `,` or `Enter` to turn text into pills—or paste a full comma/newline-separated tag list at once.
@@ -28,7 +29,7 @@ https://github.com/user-attachments/assets/71fd86c7-66cb-4209-bbbf-1df32e75b4cb
 - **Drag-and-Drop & Keyboard Reordering**: Drag pills into any position with a live insertion marker and smooth animation, or use `Alt + ←` / `Alt + →` while focused.
 - **Quick-Action Footer Bar**: Built-in **All**, **None**, **Copy**, **Paste Grp**, **Clear**, **⇄ Sync**, and **Del Tab** buttons plus live active/total tag counts.
 - **Raw Text Mode (`✎`)**: Switch seamlessly between pill view and a plain-text editor at any time.
-- **Negative Prompt Routing**: Disabled (`~`) tags are output separately via `inactive_tags` (with the `~` prefix stripped), making it easy to feed temporarily disabled tags into a negative prompt if desired.
+- **Negative Prompt Routing**: Disabled (`~`) tags are output separately via `inactive_tags` (with the `~` prefix stripped), while negative (`!`) tags are routed to the dedicated `negative_tags` output (with the `!` prefix stripped) — and `negative_conditioning` on `Tag Selector (CLIP Encode)` — keeping disabled and negative tags completely separate.
 - **ComfyUI-Safe Parsing**: Correctly splits only top-level commas, preserving weighted expressions like `(red eyes, glowing:1.2)` and `[scarf, belt:0.5]`, escaped parentheses like `character \(series\)`, and emoticons like `:)` or `:(`.
 - **Zero Python Dependencies**: Pure Python standard library backend + vanilla ES modules frontend.
 
@@ -65,13 +66,14 @@ Interactive pill-based tag editor with string outputs for flexible prompt pipeli
 
 | Output | Type | Description |
 | :--- | :--- | :--- |
-| `active_tags` | `STRING` | Enabled tags only (excluding `~`-prefixed tags). |
+| `active_tags` | `STRING` | Enabled tags only (excluding `~`-prefixed and `!`-prefixed tags). |
 | `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
-| `all_tags_raw` | `STRING` | Full raw tag state preserving `~` markers. |
+| `all_tags_raw` | `STRING` | Full raw tag state preserving `~` and `!` markers. |
+| `negative_tags` | `STRING` | Negative (`!`) tags with the `!` prefix stripped. |
 
 ### 2. `Tag Selector (CLIP Encode)` (`TagSelectorCLIPTextEncode`)
 
-Encodes `active_tags` directly into ComfyUI `CONDITIONING` using the connected `CLIP` model.
+Encodes `active_tags` and `negative_tags` directly into separate ComfyUI `CONDITIONING` outputs using the connected `CLIP` model.
 
 | Input | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
@@ -89,6 +91,8 @@ Encodes `active_tags` directly into ComfyUI `CONDITIONING` using the connected `
 | `CONDITIONING` | `CONDITIONING` | CLIP conditioning encoded from `active_tags`. |
 | `active_tags` | `STRING` | Enabled tags only. |
 | `inactive_tags` | `STRING` | Disabled (`~`) tags with the `~` prefix stripped. |
+| `negative_conditioning` | `CONDITIONING` | CLIP conditioning encoded from `negative_tags`. |
+| `negative_tags` | `STRING` | Negative (`!`) tags with the `!` prefix stripped. |
 
 ## Controls & Shortcuts
 
@@ -96,6 +100,7 @@ Encodes `active_tags` directly into ComfyUI `CONDITIONING` using the connected `
 | :--- | :--- |
 | **Add tag(s)** | Type in `+ add tag…` and press `,`, `Enter`, or paste comma/newline-separated text |
 | **Toggle active / disabled (`~`)** | Single-click a pill (or press `Space` / `Enter` on a focused pill) |
+| **Toggle negative (`!`)** | `Ctrl + Click` a pill (default; `Cmd + Click` on macOS, or `Shift` / `Alt` via Settings → *Tag Selector → Interaction*), or `Ctrl + Space` / `Ctrl + Enter` on a focused pill |
 | **Rename tag inline** | Double-click a pill (or press `F2` on a focused pill); `Enter` saves, `Esc` cancels |
 | **Reorder pills** | Drag and drop a pill, or press `Alt + ←` / `Alt + →` on a focused pill |
 | **Remove tag** | Click `×` on a pill, press `Delete` / `Backspace` on a focused pill, or press `Backspace` in an empty input |
@@ -110,8 +115,9 @@ Encodes `active_tags` directly into ComfyUI `CONDITIONING` using the connected `
 
 ## Tag Syntax & Parsing Behavior
 
-- **Disabled tags (`~`)**: Any tag prefixed with `~` (e.g., `~horns`) is kept visible as a grey pill and preserved in `all_tags_raw`, excluded from `active_tags`, and emitted without `~` in `inactive_tags`.
-- **Tag groups (`<<...>>`)**: Wrap related tags in `<<tag1, tag2>>` (or named `<<Group Name:: tag1, ~tag2>>`, or outer-disabled `~<<...>>`). Groups render as a single pill with an `active/total` badge and `⋯` popover button, while node outputs (`active_tags`, `inactive_tags`, `all_tags_raw`) expand into flat tags without `<< >>` wrappers.
+- **Disabled tags (`~`)**: Any tag prefixed with `~` (e.g., `~horns`) is kept visible as a grey pill and preserved in `all_tags_raw`, excluded from `active_tags` and `negative_tags`, and emitted without `~` in `inactive_tags`.
+- **Negative tags (`!`)**: Any tag prefixed with `!` (e.g., `!bad hands`) is displayed with a dedicated background, outline, and `−` badge, preserved in `all_tags_raw`, excluded from `active_tags` and `inactive_tags`, and emitted without `!` in `negative_tags` (and encoded into `negative_conditioning` on the CLIP Encode node). Inside groups, you can mark individual sub-tags (`<<good, !bad, ~off>>`) or an entire group (`!<<bad hands, extra fingers>>`).
+- **Tag groups (`<<...>>`)**: Wrap related tags in `<<tag1, tag2>>` (or named `<<Group Name:: tag1, ~tag2, !tag3>>`, outer-disabled `~<<...>>`, or outer-negative `!<<...>>`). Groups render as a single pill with an `active/total` badge and `⋯` popover button, while node outputs (`active_tags`, `inactive_tags`, `all_tags_raw`, `negative_tags`) expand into flat tags without `<< >>` wrappers.
 - **Weights & brackets**: Commas inside balanced unescaped `(...)` and `[...]`—such as `(red eyes, glowing:1.2)` or `[scarf, belt:0.5]`—are treated as part of a single tag.
 - **Escaped delimiters & emoticons**: Escaped parentheses (`character \(series\)`) and stray emoticons (`:)`, `:(`) do not break tag splitting.
 - **Deduplication**: Disabled by default (`deduplicate = False`). When enabled, matches tags case- and underscore-insensitively (`yellow_eyes` matches `YELLOW EYES`) while preserving the first occurrence.

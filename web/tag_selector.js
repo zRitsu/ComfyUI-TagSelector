@@ -13,13 +13,16 @@ import {
   parseTabbedTags,
   parseTagStates,
   preserveDisabledTagStates,
+  resolveTagState,
   sanitizeGroupName,
   sanitizeTabName,
   stripTagToken,
 } from "./tag_parser.js";
 import {
   COLOR_FIELDS,
+  DEFAULT_NEGATIVE_CLICK_MODIFIER,
   DEFAULT_TAB_DISPLAY_MODE,
+  NEGATIVE_CLICK_MODIFIER_SETTING_ID,
   RANDOM_TAB_COLOR_SETTING_ID,
   TAB_DISPLAY_MODE_SETTING_ID,
   THEME_PRESETS,
@@ -27,8 +30,11 @@ import {
   applyNodeColors,
   applyTabColors,
   createColorSettingRenderer,
+  getNegativeModifierLabel,
+  isNegativeModifierPressed,
   nextTabDisplayMode,
   normalizeHexColor,
+  normalizeNegativeClickModifier,
   normalizeTabDisplayMode,
   pickRandomTabColor,
   resolveEffectiveColors,
@@ -38,7 +44,7 @@ import {
 } from "./tag_theme.js";
 
 const STYLESHEET_ID = "comfyui-tag-selector-styles";
-const CSS_URL = new URL("./tag_selector.css?v=10", import.meta.url).href;
+const CSS_URL = new URL("./tag_selector.css?v=11", import.meta.url).href;
 const MIN_WIDGET_HEIGHT = 160;
 const DRAG_THRESHOLD_PX = 5;
 const RESERVED_TAB_INPUT_NAMES = new Set([
@@ -140,6 +146,7 @@ function readTagSelectorStaticOutputShared(originNode, originSlot) {
     const activeSlot = isClip ? 1 : 0;
     const inactiveSlot = isClip ? 2 : 1;
     const rawSlot = isClip ? -1 : 2;
+    const negativeSlot = isClip ? 4 : 3;
 
     if (originSlot === rawSlot) {
       return {
@@ -150,7 +157,9 @@ function readTagSelectorStaticOutputShared(originNode, originSlot) {
       };
     }
     if (originSlot === inactiveSlot) {
-      const inactive = items.filter((it) => it.active === false).map((it) => ({ ...it, active: true }));
+      const inactive = items
+        .filter((it) => resolveTagState(it) === "inactive")
+        .map((it) => ({ ...it, active: true, state: "active" }));
       return {
         text: formatTagStates(inactive, { includeInactive: false, preserveGroups: preserve }),
         widget: tagsWidget,
@@ -158,8 +167,19 @@ function readTagSelectorStaticOutputShared(originNode, originSlot) {
         writable: false,
       };
     }
+    if (originSlot === negativeSlot) {
+      const negative = items
+        .filter((it) => resolveTagState(it) === "negative")
+        .map((it) => ({ ...it, active: true, state: "active" }));
+      return {
+        text: formatTagStates(negative, { includeInactive: false, preserveGroups: preserve }),
+        widget: tagsWidget,
+        node: originNode,
+        writable: false,
+      };
+    }
     if (originSlot === activeSlot) {
-      const active = items.filter((it) => it.active !== false);
+      const active = items.filter((it) => resolveTagState(it) === "active");
       return {
         text: formatTagStates(active, { includeInactive: false, preserveGroups: preserve }),
         widget: tagsWidget,
@@ -371,6 +391,25 @@ function notifyDisplayModeListeners() {
   }
 }
 
+const negativeModifierListeners = new Set();
+
+function getNegativeClickModifier() {
+  return (
+    normalizeNegativeClickModifier(getSettingValue(NEGATIVE_CLICK_MODIFIER_SETTING_ID)) ??
+    DEFAULT_NEGATIVE_CLICK_MODIFIER
+  );
+}
+
+function notifyNegativeModifierListeners() {
+  for (const listener of negativeModifierListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
 function createTabViewIcon(mode) {
   const svgNS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(svgNS, "svg");
@@ -459,7 +498,7 @@ function ensureStylesheet() {
 const STRINGS = {
   placeholderEmpty: "+ add tag…",
   placeholderMore: "+ tag…",
-  rawPlaceholder: "Separate tags with commas; prefix '~' for disabled tags",
+  rawPlaceholder: "Separate tags with commas; '~' = disabled, '!' = negative",
   toggleRawTitle: "Toggle between inline pills and raw text mode (✎)",
   customizeColorsTitle: "Customize font and tag switch colors",
   addTabLabel: "+",
@@ -467,20 +506,32 @@ const STRINGS = {
   removeTabTitle: (name) => `Delete tab '${name}'`,
   tabTooltip: (name) => `${name}\nClick: switch • Double-click or F2: rename • Drag or Alt+Arrows: reorder`,
   removeTagTitle: (tag) => `Remove '${tag}'`,
-  activePillTitle: (tag) =>
-    `Active tag: ${tag}\nClick: disable (~) • Double-click: edit • Drag or Alt+Arrows: reorder`,
-  inactivePillTitle: (tag) =>
-    `Disabled tag (~${tag}): excluded from active_tags\nClick: enable • Double-click: edit • Drag or Alt+Arrows: reorder`,
-  groupPillTitle: (label, activeSub, totalSub, active) =>
-    `Tag group (${active ? "on" : "off"}): ${label} (${activeSub}/${totalSub})\nClick: toggle group • Click ⋯ or double-click: edit sub-tags • Drag or Alt+Arrows: reorder`,
+  activePillTitle: (tag, modLabel = "Ctrl") =>
+    `Active tag: ${tag}\nClick: disable (~) • ${modLabel}+Click: negative (!) • Double-click: edit • Drag or Alt+Arrows: reorder`,
+  inactivePillTitle: (tag, modLabel = "Ctrl") =>
+    `Disabled tag (~${tag}): excluded from outputs\nClick: enable • ${modLabel}+Click: negative (!) • Double-click: edit • Drag or Alt+Arrows: reorder`,
+  negativePillTitle: (tag, modLabel = "Ctrl") =>
+    `Negative tag (!${tag}): sent to negative_tags\nClick: disable (~) • ${modLabel}+Click: positive • Double-click: edit • Drag or Alt+Arrows: reorder`,
+  groupPillTitle: (label, activeSub, negSub, totalSub, state, modLabel = "Ctrl") => {
+    const stateLabel = state === "negative" ? "negative" : state === "inactive" ? "off" : "on";
+    const summary = negSub > 0 ? `${activeSub}/${totalSub}, ${negSub} neg` : `${activeSub}/${totalSub}`;
+    return `Tag group (${stateLabel}): ${label} (${summary})\nClick: toggle group • ${modLabel}+Click: negative (!) • Click ⋯ or double-click: edit sub-tags • Drag or Alt+Arrows: reorder`;
+  },
   groupMoreTitle: "Edit tags inside group (⋯)",
-  countsSingle: (active, total) => `${active}/${total} active`,
-  countsAllTabs: (curActive, curTotal, allActive, allTotal) => `${curActive}/${curTotal} · ${allActive}/${allTotal} all`,
-  countsActiveTabOnly: (curActive, curTotal) => `${curActive}/${curTotal} (tab only)`,
+  countsSingle: (active, total, neg = 0) =>
+    neg > 0 ? `${active}/${total} active · ${neg} neg` : `${active}/${total} active`,
+  countsAllTabs: (curActive, curTotal, allActive, allTotal, curNeg = 0, allNeg = 0) => {
+    if (curNeg > 0 || allNeg > 0) {
+      return `${curActive}/${curTotal} (−${curNeg}) · ${allActive}/${allTotal} (−${allNeg}) all`;
+    }
+    return `${curActive}/${curTotal} · ${allActive}/${allTotal} all`;
+  },
+  countsActiveTabOnly: (curActive, curTotal, curNeg = 0) =>
+    curNeg > 0 ? `${curActive}/${curTotal} (−${curNeg}) (tab only)` : `${curActive}/${curTotal} (tab only)`,
   btnEnableAll: "All",
-  btnEnableAllTitle: "Enable all tags in current tab",
+  btnEnableAllTitle: "Enable all disabled tags in current tab",
   btnDisableAll: "None",
-  btnDisableAllTitle: "Disable all tags (~) in current tab",
+  btnDisableAllTitle: "Disable all active tags (~) in current tab",
   btnCopyActive: "Copy",
   btnCopyActiveTitle: "Copy active tags",
   btnPasteGroup: "Paste Grp",
@@ -499,13 +550,19 @@ const STRINGS = {
   menuEnableAll: "Enable all tags",
   menuDisableAll: "Disable all tags",
   menuRemoveInactive: "Remove disabled tags",
+  menuRemoveNegative: "Remove negative tags",
   menuCopyActive: "Copy active tags",
+  menuCopyNegative: "Copy negative tags",
   menuClearAll: "Clear current tab",
   menuNewTab: "New tab",
   menuNewGroup: "New tag group",
   menuPasteGroup: "Paste as tag group",
   menuConvertToGroup: "Convert to tag group",
+  pillMenuSetNegative: "Move to negative prompt (!)",
+  pillMenuSetPositive: "Move to positive (active)",
   groupMenuEdit: "Edit tags in group…",
+  groupMenuSetNegative: "Set group as negative (!)",
+  groupMenuSetPositive: "Set group as positive",
   groupMenuEnableAll: "Enable all in group",
   groupMenuDisableAll: "Disable all in group",
   groupMenuUngroup: "Ungroup to tags",
@@ -2249,17 +2306,26 @@ function createTagSelectorWidget(node, inputName, inputData) {
   };
 
   const pillToItem = (p) => {
+    const state = resolveTagState(p);
     if (p.isGroup) {
       const cleanSubs = (p.subTags || [])
         .filter((sub) => String(sub?.tag ?? "").trim())
-        .map((sub) => ({ tag: String(sub.tag).trim(), active: sub.active !== false }));
+        .map((sub) => {
+          const subState = resolveTagState(sub);
+          return {
+            tag: String(sub.tag).trim(),
+            active: subState === "active",
+            state: subState,
+          };
+        });
       if (cleanSubs.length === 0) {
         return null;
       }
-      const canonical = formatGroupToken(p.groupName, cleanSubs, { active: true });
+      const canonical = formatGroupToken(p.groupName, cleanSubs, { state: "active" });
       return {
         tag: canonical,
-        active: p.active,
+        active: state === "active",
+        state,
         group: p.group,
         isGroup: true,
         name: sanitizeGroupName(p.groupName),
@@ -2268,7 +2334,8 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
     return {
       tag: p.tag,
-      active: p.active,
+      active: state === "active",
+      state,
       group: p.group,
     };
   };
@@ -2341,9 +2408,14 @@ function createTagSelectorWidget(node, inputName, inputData) {
     const liveItems = getLiveActiveTabItems();
     const expandedLive = expandTagItems(liveItems);
     const curTotal = expandedLive.length;
-    const curActive = expandedLive.filter((it) => it.active !== false).length;
+    const curActive = expandedLive.filter((it) => resolveTagState(it) === "active").length;
+    const curNeg = expandedLive.filter((it) => resolveTagState(it) === "negative").length;
     const hasActive = curActive > 0;
-    const hasInactive = expandedLive.some((it) => it.active === false) || liveItems.some((it) => it.active === false);
+    const hasNegative =
+      curNeg > 0 || liveItems.some((it) => resolveTagState(it) === "negative");
+    const hasInactive =
+      expandedLive.some((it) => resolveTagState(it) === "inactive") ||
+      liveItems.some((it) => resolveTagState(it) === "inactive");
     const hasAny = rawMode
       ? Boolean(rawEdit.value.trim())
       : pills.length > 0 || Boolean(quickInput.value.trim()) || Boolean(rawEdit.value.trim());
@@ -2353,6 +2425,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     const seenAll = new Set();
     let allTotal = 0;
     let allActive = 0;
+    let allNeg = 0;
     for (const tab of snapshot) {
       for (const item of expandTagItems(tab.items)) {
         const key = normalizeTagKey(item.tag);
@@ -2361,8 +2434,11 @@ function createTagSelectorWidget(node, inputName, inputData) {
         }
         seenAll.add(key);
         allTotal += 1;
-        if (item.active !== false) {
+        const st = resolveTagState(item);
+        if (st === "active") {
           allActive += 1;
+        } else if (st === "negative") {
+          allNeg += 1;
         }
       }
     }
@@ -2370,10 +2446,13 @@ function createTagSelectorWidget(node, inputName, inputData) {
     return {
       totalCount: curTotal,
       activeCount: curActive,
+      negCount: curNeg,
       allTotal,
       allActive,
+      allNeg,
       hasActive,
       hasInactive,
+      hasNegative,
       hasAny,
       hasAnyAcrossTabs: allTotal > 0,
     };
@@ -2427,6 +2506,13 @@ function createTagSelectorWidget(node, inputName, inputData) {
   };
   displayModeListeners.add(onGlobalDisplayModeChange);
 
+  const onNegativeModifierChange = () => {
+    for (const p of pills) {
+      applyPillVisualState(p);
+    }
+  };
+  negativeModifierListeners.add(onNegativeModifierChange);
+
   const updateTabCountBadges = () => {
     const snapshot = getTabSnapshotList();
     tabElements.forEach((tabEl, idx) => {
@@ -2446,8 +2532,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
     const {
       totalCount,
       activeCount,
+      negCount,
       allTotal,
       allActive,
+      allNeg,
       hasActive,
       hasInactive,
       hasAny,
@@ -2455,11 +2543,18 @@ function createTagSelectorWidget(node, inputName, inputData) {
     } = getStateFlags();
     const mode = getTabOutputMode();
     if (tabs.length <= 1) {
-      countsLabel.textContent = strings.countsSingle(activeCount, totalCount);
+      countsLabel.textContent = strings.countsSingle(activeCount, totalCount, negCount);
     } else if (mode === "active_tab") {
-      countsLabel.textContent = strings.countsActiveTabOnly(activeCount, totalCount);
+      countsLabel.textContent = strings.countsActiveTabOnly(activeCount, totalCount, negCount);
     } else {
-      countsLabel.textContent = strings.countsAllTabs(activeCount, totalCount, allActive, allTotal);
+      countsLabel.textContent = strings.countsAllTabs(
+        activeCount,
+        totalCount,
+        allActive,
+        allTotal,
+        negCount,
+        allNeg,
+      );
     }
 
     btnEnableAll.disabled = rawMode || !hasInactive;
@@ -2544,28 +2639,58 @@ function createTagSelectorWidget(node, inputName, inputData) {
   };
 
   const applyPillVisualState = (pill) => {
+    const state = resolveTagState(pill);
+    pill.state = state;
+    pill.active = state === "active";
+    const modLabel = getNegativeModifierLabel(getNegativeClickModifier());
+    const ariaPressed = state === "active" ? "true" : state === "negative" ? "mixed" : "false";
+
     if (pill.isGroup) {
       const subs = pill.subTags || [];
-      const activeSub = subs.filter((s) => s.active !== false).length;
+      const activeSub = subs.filter((s) => resolveTagState(s) === "active").length;
+      const negSub = subs.filter((s) => resolveTagState(s) === "negative").length;
       const totalSub = subs.length;
       const displayLabel = getGroupDisplayLabel(pill);
-      pill.tag = formatGroupToken(pill.groupName, subs, { active: true }) || "";
+      pill.tag = formatGroupToken(pill.groupName, subs, { state: "active" }) || "";
       pill.labelEl.textContent = displayLabel;
       if (pill.countEl) {
-        pill.countEl.textContent = `${activeSub}/${totalSub}`;
+        pill.countEl.textContent =
+          negSub > 0 && state === "active"
+            ? `${activeSub}/${totalSub} · −${negSub}`
+            : `${activeSub}/${totalSub}`;
       }
-      pill.el.setAttribute("data-active", pill.active ? "true" : "false");
-      pill.el.setAttribute("aria-pressed", pill.active ? "true" : "false");
-      pill.el.title = strings.groupPillTitle(displayLabel, activeSub, totalSub, pill.active);
+      pill.el.setAttribute("data-state", state);
+      pill.el.setAttribute("data-active", state === "active" ? "true" : "false");
+      pill.el.setAttribute("aria-pressed", ariaPressed);
+      pill.el.title = strings.groupPillTitle(displayLabel, activeSub, negSub, totalSub, state, modLabel);
       pill.removeBtn.title = strings.removeTagTitle(displayLabel);
       pill.removeBtn.setAttribute("aria-label", strings.removeTagTitle(displayLabel));
       return;
     }
-    pill.el.setAttribute("data-active", pill.active ? "true" : "false");
-    pill.el.setAttribute("aria-pressed", pill.active ? "true" : "false");
-    pill.el.title = pill.active ? strings.activePillTitle(pill.tag) : strings.inactivePillTitle(pill.tag);
+    pill.el.setAttribute("data-state", state);
+    pill.el.setAttribute("data-active", state === "active" ? "true" : "false");
+    pill.el.setAttribute("aria-pressed", ariaPressed);
+    if (state === "negative") {
+      pill.el.title = strings.negativePillTitle(pill.tag, modLabel);
+    } else if (state === "inactive") {
+      pill.el.title = strings.inactivePillTitle(pill.tag, modLabel);
+    } else {
+      pill.el.title = strings.activePillTitle(pill.tag, modLabel);
+    }
     pill.removeBtn.title = strings.removeTagTitle(pill.tag);
     pill.removeBtn.setAttribute("aria-label", strings.removeTagTitle(pill.tag));
+  };
+
+  const togglePillClick = (pill, event) => {
+    const curState = resolveTagState(pill);
+    if (isNegativeModifierPressed(event, getNegativeClickModifier())) {
+      pill.state = curState === "negative" ? "active" : "negative";
+    } else {
+      pill.state = curState === "inactive" ? "active" : "inactive";
+    }
+    pill.active = pill.state === "active";
+    applyPillVisualState(pill);
+    notifyValueChange();
   };
 
   const removePill = (pill, { focusNext = false } = {}) => {
@@ -2598,12 +2723,13 @@ function createTagSelectorWidget(node, inputName, inputData) {
     pill.labelEl.style.display = "";
     pill.removeBtn.style.display = "";
 
-    const { tag: clean, active: tokActive } = stripTagToken(rawText);
+    const { tag: clean, state: tokState } = stripTagToken(rawText);
     if (!clean) {
       removePill(pill);
       return;
     }
-    if (!tokActive && pill.active) {
+    if (tokState !== "active") {
+      pill.state = tokState;
       pill.active = false;
     }
     if (clean !== pill.tag) {
@@ -2613,7 +2739,8 @@ function createTagSelectorWidget(node, inputName, inputData) {
         const normNew = normalizeTagKey(clean);
         for (const other of [...pills]) {
           if (other !== pill && normalizeTagKey(other.tag) === normNew) {
-            if (other.active && !pill.active) {
+            if (resolveTagState(other) === "active" && resolveTagState(pill) !== "active") {
+              pill.state = "active";
               pill.active = true;
             }
             const oIdx = pills.indexOf(other);
@@ -2799,19 +2926,34 @@ function createTagSelectorWidget(node, inputName, inputData) {
     const isItemObj = tagOrItem && typeof tagOrItem === "object";
     const isGroup = Boolean(isItemObj && tagOrItem.isGroup);
     const initialTag = isItemObj ? String(tagOrItem.tag ?? "") : String(tagOrItem ?? "");
-    const initialActive = isItemObj ? tagOrItem.active !== false : Boolean(active);
+    const initialState = isItemObj
+      ? resolveTagState(tagOrItem, "active")
+      : typeof active === "string"
+        ? resolveTagState(active, "active")
+        : active
+          ? "active"
+          : "inactive";
+    const initialActive = initialState === "active";
     const initialGroup = isItemObj ? Number(tagOrItem.group ?? 0) || 0 : Number(group) || 0;
     const initialGroupName = isGroup ? sanitizeGroupName(tagOrItem.name ?? "") : "";
     const initialSubTags = isGroup
       ? (tagOrItem.tags || [])
           .filter((s) => String(s?.tag ?? "").trim())
-          .map((s) => ({ tag: String(s.tag).trim(), active: s.active !== false }))
+          .map((s) => {
+            const subState = resolveTagState(s, "active");
+            return { tag: String(s.tag).trim(), active: subState === "active", state: subState };
+          })
       : [];
 
     const el = document.createElement("div");
     el.className = isGroup ? "ts-pill ts-pill--group" : "ts-pill";
     el.setAttribute("role", "listitem");
     el.tabIndex = 0;
+
+    const negBadgeEl = document.createElement("span");
+    negBadgeEl.className = "ts-pill-neg-badge";
+    negBadgeEl.textContent = "−";
+    negBadgeEl.setAttribute("aria-hidden", "true");
 
     const labelEl = document.createElement("span");
     labelEl.className = "ts-pill-label";
@@ -2849,6 +2991,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     removeBtn.textContent = "×";
     removeBtn.tabIndex = -1;
 
+    el.appendChild(negBadgeEl);
     el.appendChild(labelEl);
     if (!isGroup) {
       el.appendChild(editEl);
@@ -2860,6 +3003,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
     const pill = {
       el,
+      negBadgeEl,
       labelEl,
       editEl,
       countEl,
@@ -2870,10 +3014,11 @@ function createTagSelectorWidget(node, inputName, inputData) {
       subTags: initialSubTags,
       tag: initialTag,
       active: initialActive,
+      state: initialState,
       group: initialGroup,
       editing: false,
       lastPressTs: 0,
-      preClickActive: initialActive,
+      preClickState: initialState,
       ignoreNextClick: false,
     };
 
@@ -2939,7 +3084,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
       const now = performance.now();
       if (now - pill.lastPressTs > 400) {
-        pill.preClickActive = pill.active;
+        pill.preClickState = resolveTagState(pill);
         pill.lastPressTs = now;
       }
 
@@ -3106,14 +3251,15 @@ function createTagSelectorWidget(node, inputName, inputData) {
       if (pill.editing || e.target === removeBtn || e.target === moreBtn) {
         return;
       }
+      if (isNegativeModifierPressed(e, getNegativeClickModifier())) {
+        e.preventDefault();
+      }
       e.stopPropagation();
       if (pill.ignoreNextClick) {
         pill.ignoreNextClick = false;
         return;
       }
-      pill.active = !pill.active;
-      applyPillVisualState(pill);
-      notifyValueChange();
+      togglePillClick(pill, e);
     });
 
     el.addEventListener("dblclick", (e) => {
@@ -3122,8 +3268,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
       }
       e.preventDefault();
       e.stopPropagation();
-      if (pill.active !== pill.preClickActive) {
-        pill.active = pill.preClickActive;
+      if (resolveTagState(pill) !== pill.preClickState) {
+        pill.state = pill.preClickState;
+        pill.active = pill.state === "active";
         applyPillVisualState(pill);
         notifyValueChange();
       }
@@ -3141,9 +3288,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
       e.stopPropagation();
       if (e.key === " " || e.key === "Enter") {
         e.preventDefault();
-        pill.active = !pill.active;
-        applyPillVisualState(pill);
-        notifyValueChange();
+        togglePillClick(pill, e);
       } else if (e.key === "F2") {
         e.preventDefault();
         if (pill.isGroup) {
@@ -3204,6 +3349,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
 
     const replacementPills = [];
+    const outerState = resolveTagState(pill);
     for (const sub of pill.subTags || []) {
       const clean = String(sub?.tag ?? "").trim();
       if (!clean) {
@@ -3216,7 +3362,15 @@ function createTagSelectorWidget(node, inputName, inputData) {
       if (dedupe) {
         seen.add(key);
       }
-      const created = createPill(clean, pill.active && sub.active !== false, pill.group, {
+      let effState;
+      if (outerState === "inactive") {
+        effState = "inactive";
+      } else if (outerState === "negative") {
+        effState = resolveTagState(sub) === "inactive" ? "inactive" : "negative";
+      } else {
+        effState = resolveTagState(sub);
+      }
+      const created = createPill(clean, effState, pill.group, {
         insertBeforeNode: nextSibling,
       });
       pills.pop();
@@ -3237,15 +3391,18 @@ function createTagSelectorWidget(node, inputName, inputData) {
       return;
     }
     const nextSibling = pills[idx + 1]?.el || quickInput;
+    const st = resolveTagState(pill);
+    const subTags = [{ tag: pill.tag, active: st === "active", state: st }];
     const groupItem = {
-      tag: formatGroupToken("", [{ tag: pill.tag, active: pill.active }]),
+      tag: formatGroupToken("", subTags, { state: "active" }),
       active: true,
+      state: "active",
       group: pill.group,
       isGroup: true,
       name: "",
-      tags: [{ tag: pill.tag, active: pill.active }],
+      tags: subTags,
     };
-    const groupPill = createPill(groupItem, true, pill.group, { insertBeforeNode: nextSibling });
+    const groupPill = createPill(groupItem, "active", pill.group, { insertBeforeNode: nextSibling });
     pills.pop();
     pills.splice(idx, 1, groupPill);
     pill.el.remove();
@@ -3262,12 +3419,13 @@ function createTagSelectorWidget(node, inputName, inputData) {
     const emptyGroupItem = {
       tag: "",
       active: true,
+      state: "active",
       group: targetGroup,
       isGroup: true,
       name: "",
       tags: [],
     };
-    const groupPill = createPill(emptyGroupItem, true, targetGroup);
+    const groupPill = createPill(emptyGroupItem, "active", targetGroup);
     updateFooterAndInput();
     openGroupPopover(groupPill, { focusInput: true });
   };
@@ -3299,6 +3457,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
     popover.style.setProperty("--ts-pill-active-text", effectiveColors.activeText);
     popover.style.setProperty("--ts-pill-inactive-bg", effectiveColors.inactiveBg);
     popover.style.setProperty("--ts-pill-inactive-text", effectiveColors.inactiveText);
+    popover.style.setProperty("--ts-pill-negative-bg", effectiveColors.negativeBg);
+    popover.style.setProperty("--ts-pill-negative-text", effectiveColors.negativeText);
+    popover.style.setProperty("--ts-pill-negative-border", effectiveColors.negativeBorder);
     popover.style.setProperty("--ts-text", effectiveColors.text);
 
     const supportsPopover =
@@ -3336,6 +3497,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     enableGroupBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     enableGroupBtn.addEventListener("click", (e) => {
       e.stopPropagation();
+      pill.state = "active";
       pill.active = true;
       applyPillVisualState(pill);
       refreshGroupHeader();
@@ -3379,16 +3541,27 @@ function createTagSelectorWidget(node, inputName, inputData) {
     let editingTitle = false;
     const refreshGroupHeader = () => {
       const subs = pill.subTags || [];
-      const activeSub = subs.filter((s) => s.active !== false).length;
+      const activeSub = subs.filter((s) => resolveTagState(s) === "active").length;
+      const negSub = subs.filter((s) => resolveTagState(s) === "negative").length;
       const totalSub = subs.length;
+      const groupState = resolveTagState(pill);
       const displayLabel = pill.groupName || (subs.length > 0 ? subs.map((s) => s.tag).join(", ") : "New tag group");
       if (!editingTitle) {
         titleEl.textContent = displayLabel;
       }
-      countSpan.textContent = `${activeSub}/${totalSub} active`;
-      enableGroupBtn.style.display = pill.active ? "none" : "inline-flex";
-      btnGroupAll.disabled = subs.every((s) => s.active !== false);
-      btnGroupNone.disabled = subs.every((s) => s.active === false);
+      countSpan.textContent =
+        negSub > 0 ? `${activeSub}/${totalSub} active · ${negSub} neg` : `${activeSub}/${totalSub} active`;
+      if (groupState === "inactive") {
+        enableGroupBtn.textContent = "Group off — enable";
+        enableGroupBtn.style.display = "inline-flex";
+      } else if (groupState === "negative") {
+        enableGroupBtn.textContent = "Group negative — set positive";
+        enableGroupBtn.style.display = "inline-flex";
+      } else {
+        enableGroupBtn.style.display = "none";
+      }
+      btnGroupAll.disabled = groupState === "active" && subs.every((s) => resolveTagState(s) !== "inactive");
+      btnGroupNone.disabled = subs.every((s) => resolveTagState(s) !== "active");
       btnUngroup.disabled = totalSub === 0;
       subInput.placeholder = totalSub === 0 ? strings.placeholderEmpty : strings.placeholderMore;
       const textForMeasure = subInput.value || subInput.placeholder;
@@ -3463,9 +3636,12 @@ function createTagSelectorWidget(node, inputName, inputData) {
         const subEl = document.createElement("div");
         subEl.className = "ts-pill";
         subEl.setAttribute("role", "listitem");
-        subEl.setAttribute("data-active", sub.active !== false ? "true" : "false");
-        subEl.setAttribute("aria-pressed", sub.active !== false ? "true" : "false");
         subEl.tabIndex = 0;
+
+        const subNegBadge = document.createElement("span");
+        subNegBadge.className = "ts-pill-neg-badge";
+        subNegBadge.textContent = "−";
+        subNegBadge.setAttribute("aria-hidden", "true");
 
         const subLabel = document.createElement("span");
         subLabel.className = "ts-pill-label";
@@ -3486,11 +3662,31 @@ function createTagSelectorWidget(node, inputName, inputData) {
         subRemove.title = strings.removeTagTitle(sub.tag);
         subRemove.setAttribute("aria-label", strings.removeTagTitle(sub.tag));
 
+        subEl.appendChild(subNegBadge);
         subEl.appendChild(subLabel);
         subEl.appendChild(subEdit);
         subEl.appendChild(subRemove);
 
+        const applySubVisual = () => {
+          const st = resolveTagState(sub);
+          sub.state = st;
+          sub.active = st === "active";
+          const modLabel = getNegativeModifierLabel(getNegativeClickModifier());
+          subEl.setAttribute("data-state", st);
+          subEl.setAttribute("data-active", st === "active" ? "true" : "false");
+          subEl.setAttribute("aria-pressed", st === "active" ? "true" : st === "negative" ? "mixed" : "false");
+          subEl.title =
+            st === "negative"
+              ? strings.negativePillTitle(sub.tag, modLabel)
+              : st === "inactive"
+                ? strings.inactivePillTitle(sub.tag, modLabel)
+                : strings.activePillTitle(sub.tag, modLabel);
+        };
+        applySubVisual();
+
         let isSubEditing = false;
+        let subLastPressTs = 0;
+        let subPreClickState = resolveTagState(sub);
         const finishSubEdit = (commit) => {
           if (!isSubEditing) {
             return;
@@ -3503,7 +3699,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
           if (!commit) {
             return;
           }
-          const { tag: clean, active: tokActive } = stripTagToken(rawVal);
+          const { tag: clean, state: tokState } = stripTagToken(rawVal);
           if (!clean) {
             pill.subTags.splice(sIdx, 1);
             if (pill.subTags.length === 0) {
@@ -3512,7 +3708,8 @@ function createTagSelectorWidget(node, inputName, inputData) {
               return;
             }
           } else {
-            if (!tokActive && sub.active !== false) {
+            if (tokState !== "active") {
+              sub.state = tokState;
               sub.active = false;
             }
             sub.tag = clean;
@@ -3520,7 +3717,8 @@ function createTagSelectorWidget(node, inputName, inputData) {
               const normNew = normalizeTagKey(clean);
               for (let j = pill.subTags.length - 1; j >= 0; j -= 1) {
                 if (j !== sIdx && normalizeTagKey(pill.subTags[j].tag) === normNew) {
-                  if (pill.subTags[j].active !== false) {
+                  if (resolveTagState(pill.subTags[j]) === "active") {
+                    sub.state = "active";
                     sub.active = true;
                   }
                   pill.subTags.splice(j, 1);
@@ -3547,6 +3745,20 @@ function createTagSelectorWidget(node, inputName, inputData) {
           subEdit.style.display = "inline-block";
           subEdit.focus();
           subEdit.select();
+        };
+
+        const toggleSubClick = (evt) => {
+          const curState = resolveTagState(sub);
+          if (isNegativeModifierPressed(evt, getNegativeClickModifier())) {
+            sub.state = curState === "negative" ? "active" : "negative";
+          } else {
+            sub.state = curState === "inactive" ? "active" : "inactive";
+          }
+          sub.active = sub.state === "active";
+          applySubVisual();
+          applyPillVisualState(pill);
+          refreshGroupHeader();
+          notifyValueChange();
         };
 
         subEdit.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -3582,18 +3794,23 @@ function createTagSelectorWidget(node, inputName, inputData) {
           notifyValueChange();
         });
 
-        subEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+        subEl.addEventListener("pointerdown", (e) => {
+          e.stopPropagation();
+          const now = performance.now();
+          if (now - subLastPressTs > 400) {
+            subPreClickState = resolveTagState(sub);
+            subLastPressTs = now;
+          }
+        });
         subEl.addEventListener("click", (e) => {
           if (isSubEditing || e.target === subRemove) {
             return;
           }
+          if (isNegativeModifierPressed(e, getNegativeClickModifier())) {
+            e.preventDefault();
+          }
           e.stopPropagation();
-          sub.active = sub.active === false;
-          subEl.setAttribute("data-active", sub.active ? "true" : "false");
-          subEl.setAttribute("aria-pressed", sub.active ? "true" : "false");
-          applyPillVisualState(pill);
-          refreshGroupHeader();
-          notifyValueChange();
+          toggleSubClick(e);
         });
         subEl.addEventListener("dblclick", (e) => {
           if (isSubEditing || e.target === subRemove) {
@@ -3601,6 +3818,14 @@ function createTagSelectorWidget(node, inputName, inputData) {
           }
           e.preventDefault();
           e.stopPropagation();
+          if (resolveTagState(sub) !== subPreClickState) {
+            sub.state = subPreClickState;
+            sub.active = sub.state === "active";
+            applySubVisual();
+            applyPillVisualState(pill);
+            refreshGroupHeader();
+            notifyValueChange();
+          }
           beginSubEdit();
         });
         subEl.addEventListener("keyup", (e) => e.stopPropagation());
@@ -3611,12 +3836,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
           e.stopPropagation();
           if (e.key === " " || e.key === "Enter") {
             e.preventDefault();
-            sub.active = sub.active === false;
-            subEl.setAttribute("data-active", sub.active ? "true" : "false");
-            subEl.setAttribute("aria-pressed", sub.active ? "true" : "false");
-            applyPillVisualState(pill);
-            refreshGroupHeader();
-            notifyValueChange();
+            toggleSubClick(e);
           } else if (e.key === "F2") {
             e.preventDefault();
             beginSubEdit();
@@ -3655,15 +3875,17 @@ function createTagSelectorWidget(node, inputName, inputData) {
       let changed = false;
       for (const item of flat) {
         const key = normalizeTagKey(item.tag);
+        const itemState = resolveTagState(item);
         if (dedupe && existing.has(key)) {
           const prev = existing.get(key);
-          if (item.active && prev.active === false) {
+          if (itemState === "active" && resolveTagState(prev) === "inactive") {
+            prev.state = "active";
             prev.active = true;
             changed = true;
           }
           continue;
         }
-        const entry = { tag: item.tag, active: item.active !== false };
+        const entry = { tag: item.tag, active: itemState === "active", state: itemState };
         pill.subTags.push(entry);
         if (dedupe) {
           existing.set(key, entry);
@@ -3721,10 +3943,15 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
     btnGroupAll.addEventListener("click", (e) => {
       e.stopPropagation();
-      let changed = !pill.active;
-      pill.active = true;
+      let changed = false;
+      if (resolveTagState(pill) === "inactive") {
+        pill.state = "active";
+        pill.active = true;
+        changed = true;
+      }
       for (const s of pill.subTags) {
-        if (s.active === false) {
+        if (resolveTagState(s) === "inactive") {
+          s.state = "active";
           s.active = true;
           changed = true;
         }
@@ -3740,7 +3967,8 @@ function createTagSelectorWidget(node, inputName, inputData) {
       e.stopPropagation();
       let changed = false;
       for (const s of pill.subTags) {
-        if (s.active !== false) {
+        if (resolveTagState(s) === "active") {
+          s.state = "inactive";
           s.active = false;
           changed = true;
         }
@@ -3893,17 +4121,26 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
     let changed = false;
     for (const p of pills) {
-      if (p.active !== targetActive) {
-        p.active = targetActive;
-        changed = true;
-      }
-      if (targetActive && p.isGroup) {
-        for (const sub of p.subTags || []) {
-          if (sub.active === false) {
-            sub.active = true;
-            changed = true;
+      const curState = resolveTagState(p);
+      if (targetActive) {
+        if (curState === "inactive") {
+          p.state = "active";
+          p.active = true;
+          changed = true;
+        }
+        if (p.isGroup && curState !== "negative") {
+          for (const sub of p.subTags || []) {
+            if (resolveTagState(sub) === "inactive") {
+              sub.state = "active";
+              sub.active = true;
+              changed = true;
+            }
           }
         }
+      } else if (curState === "active") {
+        p.state = "inactive";
+        p.active = false;
+        changed = true;
       }
       applyPillVisualState(p);
     }
@@ -3918,7 +4155,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
     let changed = false;
     for (const p of [...pills]) {
-      if (!p.active) {
+      if (resolveTagState(p) === "inactive") {
         const idx = pills.indexOf(p);
         if (idx !== -1) {
           pills.splice(idx, 1);
@@ -3932,17 +4169,37 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
   };
 
-  const copyActiveTags = async () => {
+  const removeNegativePills = () => {
+    if (rawMode) {
+      return;
+    }
+    let changed = false;
+    for (const p of [...pills]) {
+      if (resolveTagState(p) === "negative") {
+        const idx = pills.indexOf(p);
+        if (idx !== -1) {
+          pills.splice(idx, 1);
+        }
+        p.el.remove();
+        changed = true;
+      }
+    }
+    if (changed) {
+      notifyValueChange();
+    }
+  };
+
+  const copyTagsByState = async (targetState) => {
     const mode = getTabOutputMode();
     const snapshot = getTabSnapshotList();
     const selectedTabs = mode === "active_tab" ? [snapshot[selectedTabIndex]] : snapshot;
     const preserveGroups = isPreserveGroupsEnabled();
     const dedupe = getDeduplicateEnabled();
     const seen = new Set();
-    const activeItems = [];
+    const matchedItems = [];
     selectedTabs.forEach((tab, tabIdx) => {
       for (const item of expandTagItems(tab?.items ?? [])) {
-        if (item.active === false) {
+        if (resolveTagState(item) !== targetState) {
           continue;
         }
         const key = normalizeTagKey(item.tag);
@@ -3951,28 +4208,33 @@ function createTagSelectorWidget(node, inputName, inputData) {
         }
         seen.add(key);
         const group = preserveGroups ? tabIdx * 10000 + (Number(item.group) || 0) : 0;
-        activeItems.push({ tag: item.tag, active: true, group });
+        matchedItems.push({ tag: item.tag, active: true, state: "active", group });
       }
     });
-    const activeStr = formatTagStates(activeItems, {
+    const outputStr = formatTagStates(matchedItems, {
       includeInactive: false,
       separator: ", ",
       preserveGroups,
     });
     try {
-      await navigator.clipboard?.writeText?.(activeStr);
-      if (copyFeedbackTimer) {
-        clearTimeout(copyFeedbackTimer);
+      await navigator.clipboard?.writeText?.(outputStr);
+      if (targetState === "active") {
+        if (copyFeedbackTimer) {
+          clearTimeout(copyFeedbackTimer);
+        }
+        btnCopyActive.textContent = "✓";
+        copyFeedbackTimer = setTimeout(() => {
+          copyFeedbackTimer = null;
+          btnCopyActive.textContent = strings.btnCopyActive;
+        }, 1000);
       }
-      btnCopyActive.textContent = "✓";
-      copyFeedbackTimer = setTimeout(() => {
-        copyFeedbackTimer = null;
-        btnCopyActive.textContent = strings.btnCopyActive;
-      }, 1000);
     } catch {
       // Clipboard permission may be restricted in non-HTTPS contexts
     }
   };
+
+  const copyActiveTags = () => copyTagsByState("active");
+  const copyNegativeTags = () => copyTagsByState("negative");
 
   const pasteClipboardAsGroup = async () => {
     let clipText = "";
@@ -4003,7 +4265,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
 
     if (rawMode) {
-      const token = formatGroupToken(groupItem.name, groupItem.tags, { active: groupItem.active });
+      const token = formatGroupToken(groupItem.name, groupItem.tags, { state: resolveTagState(groupItem) });
       const existing = rawEdit.value.trim();
       if (!existing) {
         rawEdit.value = `${token}, `;
@@ -4022,7 +4284,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
         ? pills.find((p) => normalizeTagKey(p.tag) === key)
         : null;
       if (existingPill) {
-        if (groupItem.active && !existingPill.active) {
+        const incomingState = resolveTagState(groupItem);
+        if (incomingState === "active" && resolveTagState(existingPill) === "inactive") {
+          existingPill.state = "active";
           existingPill.active = true;
           applyPillVisualState(existingPill);
         }
@@ -4209,7 +4473,12 @@ function createTagSelectorWidget(node, inputName, inputData) {
     const cloned = {
       id: nextTabId(),
       name: copyName,
-      items: source.items.map((it) => ({ ...it })),
+      items: source.items.map((it) => ({
+        ...it,
+        ...(it.isGroup && Array.isArray(it.tags)
+          ? { tags: it.tags.map((sub) => ({ ...sub })) }
+          : {}),
+      })),
       colors: source.colors ? { ...source.colors } : null,
       inputName: null,
       autoSync: Boolean(source.autoSync),
@@ -4421,13 +4690,25 @@ function createTagSelectorWidget(node, inputName, inputData) {
     }
     const isCurrent = idx === selectedTabIndex;
     const currentItems = isCurrent ? getLiveActiveTabItems() : tab.items;
-    const hasInactive = currentItems.some((it) => it.active === false);
-    const hasActive = currentItems.some((it) => it.active !== false);
+    const hasInactive = currentItems.some((it) => resolveTagState(it) === "inactive");
+    const hasActive = currentItems.some((it) => resolveTagState(it) === "active");
+
+    const mapItemsState = (items, targetActive) =>
+      items.map((it) => {
+        const curState = resolveTagState(it);
+        if (targetActive && curState === "inactive") {
+          return { ...it, active: true, state: "active" };
+        }
+        if (!targetActive && curState === "active") {
+          return { ...it, active: false, state: "inactive" };
+        }
+        return { ...it, active: curState === "active", state: curState };
+      });
 
     const setTabItemsActive = (targetActive) => {
       if (isCurrent) {
         if (rawMode) {
-          const updated = currentItems.map((it) => ({ ...it, active: targetActive }));
+          const updated = mapItemsState(currentItems, targetActive);
           tabs[idx].items = updated;
           rawEdit.value = formatTabRawEditorText(updated, {
             preserveGroups: isPreserveGroupsEnabled(),
@@ -4437,7 +4718,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
           setAllPillsActive(targetActive);
         }
       } else {
-        tab.items = tab.items.map((it) => ({ ...it, active: targetActive }));
+        tab.items = mapItemsState(tab.items, targetActive);
         renderTabBar();
         notifyValueChange();
       }
@@ -5345,9 +5626,11 @@ function createTagSelectorWidget(node, inputName, inputData) {
 
     for (const item of parsed) {
       const key = normalizeTagKey(item.tag);
+      const itemState = resolveTagState(item);
       if (dedupe && existing.has(key)) {
         const pill = existing.get(key);
-        if (item.active && !pill.active) {
+        if (itemState === "active" && resolveTagState(pill) === "inactive") {
+          pill.state = "active";
           pill.active = true;
           applyPillVisualState(pill);
           changed = true;
@@ -5984,7 +6267,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
   forwardMiddleMouseToCanvas(root);
 
   const buildRootContextMenuEntries = () => {
-    const { hasActive, hasInactive, hasAny, allActive } = getStateFlags();
+    const { hasActive, hasInactive, hasNegative, hasAny, allActive, allNeg } = getStateFlags();
     const outputMode = getTabOutputMode();
     const displayMode = getEffectiveTabDisplayMode();
     return [
@@ -6004,9 +6287,19 @@ function createTagSelectorWidget(node, inputName, inputData) {
         onClick: removeInactivePills,
       },
       {
+        label: strings.menuRemoveNegative,
+        disabled: rawMode || !hasNegative,
+        onClick: removeNegativePills,
+      },
+      {
         label: strings.menuCopyActive,
         disabled: outputMode === "active_tab" ? !hasActive : allActive === 0,
         onClick: copyActiveTags,
+      },
+      {
+        label: strings.menuCopyNegative,
+        disabled: outputMode === "active_tab" ? !hasNegative : allNeg === 0,
+        onClick: copyNegativeTags,
       },
       {
         label: strings.menuClearAll,
@@ -6085,8 +6378,9 @@ function createTagSelectorWidget(node, inputName, inputData) {
     closeTabPicker({ restoreFocus: false });
     if (pill.isGroup) {
       const subs = pill.subTags || [];
-      const hasInactiveSub = !pill.active || subs.some((s) => s.active === false);
-      const hasActiveSub = subs.some((s) => s.active !== false);
+      const groupState = resolveTagState(pill);
+      const hasInactiveSub = groupState !== "active" || subs.some((s) => resolveTagState(s) === "inactive");
+      const hasActiveSub = subs.some((s) => resolveTagState(s) === "active");
       const cleanup = mountContextMenu(
         clientX,
         clientY,
@@ -6096,12 +6390,28 @@ function createTagSelectorWidget(node, inputName, inputData) {
             onClick: () => openGroupPopover(pill),
           },
           {
+            label:
+              groupState === "negative"
+                ? strings.groupMenuSetPositive
+                : strings.groupMenuSetNegative,
+            onClick: () => {
+              pill.state = groupState === "negative" ? "active" : "negative";
+              pill.active = pill.state === "active";
+              applyPillVisualState(pill);
+              notifyValueChange();
+            },
+          },
+          {
             label: strings.groupMenuEnableAll,
             disabled: !hasInactiveSub,
             onClick: () => {
+              pill.state = "active";
               pill.active = true;
               for (const s of subs) {
-                s.active = true;
+                if (resolveTagState(s) === "inactive") {
+                  s.state = "active";
+                  s.active = true;
+                }
               }
               applyPillVisualState(pill);
               notifyValueChange();
@@ -6112,7 +6422,10 @@ function createTagSelectorWidget(node, inputName, inputData) {
             disabled: !hasActiveSub,
             onClick: () => {
               for (const s of subs) {
-                s.active = false;
+                if (resolveTagState(s) === "active") {
+                  s.state = "inactive";
+                  s.active = false;
+                }
               }
               applyPillVisualState(pill);
               notifyValueChange();
@@ -6137,10 +6450,23 @@ function createTagSelectorWidget(node, inputName, inputData) {
       return;
     }
 
+    const pillState = resolveTagState(pill);
     const cleanup = mountContextMenu(
       clientX,
       clientY,
       [
+        {
+          label:
+            pillState === "negative"
+              ? strings.pillMenuSetPositive
+              : strings.pillMenuSetNegative,
+          onClick: () => {
+            pill.state = pillState === "negative" ? "active" : "negative";
+            pill.active = pill.state === "active";
+            applyPillVisualState(pill);
+            notifyValueChange();
+          },
+        },
         {
           label: strings.menuConvertToGroup,
           onClick: () => convertPillToGroup(pill),
@@ -6436,6 +6762,7 @@ function createTagSelectorWidget(node, inputName, inputData) {
     pendingReconcileTabIds.clear();
     reconciledLinkIds.clear();
     displayModeListeners.delete(onGlobalDisplayModeChange);
+    negativeModifierListeners.delete(onNegativeModifierChange);
     for (const timer of fetchFeedbackTimers.values()) {
       clearTimeout(timer);
     }
@@ -6521,6 +6848,20 @@ app.registerExtension({
       tooltip: "Default tab navigation layout for Tag Selector nodes. Can also be overridden per node.",
       category: ["Tag Selector", "Appearance", "Tab bar display mode"],
       onChange: () => notifyDisplayModeListeners(),
+    },
+    {
+      id: NEGATIVE_CLICK_MODIFIER_SETTING_ID,
+      name: "Negative tag click modifier",
+      type: "combo",
+      defaultValue: DEFAULT_NEGATIVE_CLICK_MODIFIER,
+      options: [
+        { value: "ctrl", text: "Ctrl + Click (Cmd + Click on macOS)" },
+        { value: "shift", text: "Shift + Click" },
+        { value: "alt", text: "Alt + Click" },
+      ],
+      tooltip: "Modifier key held while clicking a tag pill (or pressing Space/Enter) to toggle it as a negative (!) tag.",
+      category: ["Tag Selector", "Interaction", "Negative tag click modifier"],
+      onChange: () => notifyNegativeModifierListeners(),
     },
   ],
 

@@ -20,6 +20,9 @@
   --ts-pill-active-text: var(--ts-tab-pill-active-text, var(--ts-node-pill-active-text, var(--ts-global-pill-active-text, #ffffff)));
   --ts-pill-inactive-bg: var(--ts-tab-pill-inactive-bg, var(--ts-node-pill-inactive-bg, var(--ts-global-pill-inactive-bg, #2a2e38)));
   --ts-pill-inactive-text: var(--ts-tab-pill-inactive-text, var(--ts-node-pill-inactive-text, var(--ts-global-pill-inactive-text, #94a3b8)));
+  --ts-pill-negative-bg: var(--ts-tab-pill-negative-bg, var(--ts-node-pill-negative-bg, var(--ts-global-pill-negative-bg, #7f1d1d)));
+  --ts-pill-negative-text: var(--ts-tab-pill-negative-text, var(--ts-node-pill-negative-text, var(--ts-global-pill-negative-text, #ffffff)));
+  --ts-pill-negative-border: var(--ts-tab-pill-negative-border, var(--ts-node-pill-negative-border, var(--ts-global-pill-negative-border, #f87171)));
   --ts-text: var(--ts-tab-text, var(--ts-node-text, var(--ts-global-text, #e2e8f0)));
   --ts-border-focus: #3b82f6;
   --ts-border-focus: color-mix(in oklab, var(--ts-pill-active-bg), white 24%);
@@ -42,6 +45,12 @@
   --ts-pill-inactive-hover-bg: color-mix(in oklab, var(--ts-pill-inactive-bg), white 8%);
   --ts-pill-inactive-hover-border: #525a6c;
   --ts-pill-inactive-hover-border: color-mix(in oklab, var(--ts-pill-inactive-bg), white 24%);
+  --ts-pill-negative-hover-bg: #991b1b;
+  --ts-pill-negative-hover-bg: color-mix(in oklab, var(--ts-pill-negative-bg), white 10%);
+  --ts-pill-negative-hover-border: #fca5a5;
+  --ts-pill-negative-hover-border: color-mix(in oklab, var(--ts-pill-negative-border), white 25%);
+  --ts-pill-negative-remove: rgba(255, 255, 255, 0.78);
+  --ts-pill-negative-remove: color-mix(in oklab, var(--ts-pill-negative-text), transparent 22%);
 }
 
 .ts-widget-root {
@@ -630,6 +639,40 @@
   border-color: var(--ts-pill-inactive-hover-border);
 }
 
+.ts-pill[data-state="negative"] {
+  background-color: var(--ts-pill-negative-bg);
+  border: 1.5px solid var(--ts-pill-negative-border);
+  box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.35);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--ts-pill-negative-border), transparent 65%);
+  color: var(--ts-pill-negative-text);
+  font-weight: 500;
+}
+
+.ts-pill[data-state="negative"]:hover {
+  background-color: var(--ts-pill-negative-hover-bg);
+  border-color: var(--ts-pill-negative-hover-border);
+}
+
+.ts-pill-neg-badge {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background-color: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--ts-pill-negative-border);
+  color: var(--ts-pill-negative-text);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.ts-pill[data-state="negative"] .ts-pill-neg-badge {
+  display: inline-flex;
+}
+
 .ts-pill:focus-visible {
   outline: 2px solid var(--ts-border-focus);
   outline-offset: 1px;
@@ -703,6 +746,16 @@
   opacity: 1;
   color: #f87171;
   background-color: rgba(0, 0, 0, 0.25);
+}
+
+.ts-pill[data-state="negative"] .ts-pill-remove {
+  color: var(--ts-pill-negative-remove);
+  opacity: 1;
+}
+
+.ts-pill[data-state="negative"] .ts-pill-remove:hover {
+  color: var(--ts-pill-negative-text);
+  background-color: rgba(0, 0, 0, 0.26);
 }
 
 .ts-pill--group .ts-pill-label {
@@ -989,6 +1042,8 @@
   inset: auto;
   min-width: 244px;
   max-width: 280px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   background-color: #181b24;
   border: 1px solid #2e3445;
   border-radius: 8px;
@@ -1252,6 +1307,19 @@
     background-color: Canvas;
     border-color: ButtonBorder;
     color: GrayText;
+  }
+
+  .ts-pill[data-state="negative"] {
+    background-color: Canvas;
+    border: 1.5px dashed CanvasText;
+    box-shadow: none;
+    color: CanvasText;
+  }
+
+  .ts-pill[data-state="negative"] .ts-pill-neg-badge {
+    background-color: Canvas;
+    border-color: CanvasText;
+    color: CanvasText;
   }
 
   .ts-tab[aria-selected="true"]::after {

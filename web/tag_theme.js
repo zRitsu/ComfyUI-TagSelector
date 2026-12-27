@@ -8,10 +8,67 @@ export const DEFAULT_THEME_COLORS = {
   activeText: "#ffffff",
   inactiveBg: "#2a2e38",
   inactiveText: "#94a3b8",
+  negativeBg: "#7f1d1d",
+  negativeText: "#ffffff",
+  negativeBorder: "#f87171",
   text: "#e2e8f0",
 };
 
 export const RANDOM_TAB_COLOR_SETTING_ID = "TagSelector.Colors.RandomTabColor";
+
+export const NEGATIVE_CLICK_MODIFIER_SETTING_ID = "TagSelector.Interaction.NegativeModifier";
+export const DEFAULT_NEGATIVE_CLICK_MODIFIER = "ctrl";
+export const NEGATIVE_CLICK_MODIFIERS = ["ctrl", "shift", "alt"];
+
+/**
+ * Normalize a negative click modifier string to "ctrl" | "shift" | "alt", or null if invalid.
+ * @param {unknown} value
+ * @returns {"ctrl"|"shift"|"alt"|null}
+ */
+export function normalizeNegativeClickModifier(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const normalized = value.trim().toLowerCase();
+  return NEGATIVE_CLICK_MODIFIERS.includes(normalized) ? normalized : null;
+}
+
+/**
+ * Return human-readable label for a negative click modifier.
+ * @param {unknown} modifier
+ * @returns {string}
+ */
+export function getNegativeModifierLabel(modifier) {
+  const norm = normalizeNegativeClickModifier(modifier) ?? DEFAULT_NEGATIVE_CLICK_MODIFIER;
+  if (norm === "shift") {
+    return "Shift";
+  }
+  if (norm === "alt") {
+    return "Alt";
+  }
+  return "Ctrl";
+}
+
+/**
+ * Check whether the configured negative-tag modifier key is pressed on an event.
+ * "ctrl" also matches Cmd (metaKey) on macOS.
+ * @param {MouseEvent|KeyboardEvent|PointerEvent|null|undefined} event
+ * @param {unknown} modifier
+ * @returns {boolean}
+ */
+export function isNegativeModifierPressed(event, modifier) {
+  if (!event) {
+    return false;
+  }
+  const norm = normalizeNegativeClickModifier(modifier) ?? DEFAULT_NEGATIVE_CLICK_MODIFIER;
+  if (norm === "shift") {
+    return Boolean(event.shiftKey);
+  }
+  if (norm === "alt") {
+    return Boolean(event.altKey);
+  }
+  return Boolean(event.ctrlKey || event.metaKey);
+}
 
 export const TAB_DISPLAY_MODE_SETTING_ID = "TagSelector.Tabs.DisplayMode";
 export const DEFAULT_TAB_DISPLAY_MODE = "combo";
@@ -99,6 +156,36 @@ export const COLOR_FIELDS = [
     label: "Disabled tag font color",
     tooltip: "Text color of disabled (~) tag pills.",
     defaultValue: DEFAULT_THEME_COLORS.inactiveText,
+  },
+  {
+    key: "negativeBg",
+    settingId: "TagSelector.Colors.NegativeBg",
+    globalVar: "--ts-global-pill-negative-bg",
+    nodeVar: "--ts-node-pill-negative-bg",
+    tabVar: "--ts-tab-pill-negative-bg",
+    label: "Negative tag / switch color",
+    tooltip: "Background fill of negative (!) tag pills.",
+    defaultValue: DEFAULT_THEME_COLORS.negativeBg,
+  },
+  {
+    key: "negativeText",
+    settingId: "TagSelector.Colors.NegativeText",
+    globalVar: "--ts-global-pill-negative-text",
+    nodeVar: "--ts-node-pill-negative-text",
+    tabVar: "--ts-tab-pill-negative-text",
+    label: "Negative tag font color",
+    tooltip: "Text color of negative (!) tag pills.",
+    defaultValue: DEFAULT_THEME_COLORS.negativeText,
+  },
+  {
+    key: "negativeBorder",
+    settingId: "TagSelector.Colors.NegativeBorder",
+    globalVar: "--ts-global-pill-negative-border",
+    nodeVar: "--ts-node-pill-negative-border",
+    tabVar: "--ts-tab-pill-negative-border",
+    label: "Negative tag outline color",
+    tooltip: "Outline / border color of negative (!) tag pills.",
+    defaultValue: DEFAULT_THEME_COLORS.negativeBorder,
   },
   {
     key: "text",

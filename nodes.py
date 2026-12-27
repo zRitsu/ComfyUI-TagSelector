@@ -76,8 +76,9 @@ def _shared_input_types(*, with_clip: bool) -> dict[str, Any]:
             "widgetType": "TAG_SELECTOR_WIDGET",
             "tooltip": (
                 "Interactive tag selector. Type tags separated by commas, click pills "
-                "to disable/enable (~tag), double-click to edit, drag to reorder, "
-                "organize with tabs, customize colors, or click ✎ for raw text."
+                "to disable/enable (~tag), Ctrl+click (configurable) to mark as negative (!tag), "
+                "double-click to edit, drag to reorder, organize with tabs, customize colors, "
+                "or click ✎ for raw text."
             ),
         },
     )
@@ -108,25 +109,27 @@ def _shared_input_types(*, with_clip: bool) -> dict[str, Any]:
 
 
 class TagSelectorNode:
-    """Interactive pill-based tag selector outputting active, inactive, and raw tag strings."""
+    """Interactive pill-based tag selector outputting active, inactive, raw, and negative tag strings."""
 
     CATEGORY = "Tag Selector"
     DESCRIPTION = (
         "Interactive pill-based tag selector. Click pills to toggle (~disabled), "
+        "Ctrl+click (configurable) to mark as negative (!negative), "
         "double-click to rename, drag to reorder, or toggle raw text mode (✎)."
     )
-    SEARCH_ALIASES = ["tags", "tag selector", "prompt", "pills", "toggle tags", "danbooru"]
+    SEARCH_ALIASES = ["tags", "tag selector", "prompt", "pills", "toggle tags", "danbooru", "negative"]
 
     @classmethod
     def INPUT_TYPES(cls):
         return _shared_input_types(with_clip=False)
 
-    RETURN_TYPES = ("STRING", "STRING", "STRING")
-    RETURN_NAMES = ("active_tags", "inactive_tags", "all_tags_raw")
+    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING")
+    RETURN_NAMES = ("active_tags", "inactive_tags", "all_tags_raw", "negative_tags")
     OUTPUT_TOOLTIPS = (
-        "Active tags only (excluding ~disabled tags).",
-        "Disabled (~) tags without the ~ prefix (useful for negative prompts).",
-        "Full raw tag state preserving ~ markers.",
+        "Active tags only (excluding ~disabled and !negative tags).",
+        "Disabled (~) tags without the ~ prefix.",
+        "Full raw tag state preserving ~ and ! markers.",
+        "Negative (!) tags without the ! prefix (dedicated negative prompt output).",
     )
     FUNCTION = "select_tags"
 
@@ -139,7 +142,7 @@ class TagSelectorNode:
         tab_output_mode: str = "all_tabs",
         auto_tab_inputs: bool = True,
         **kwargs: Any,
-    ) -> tuple[str, str, str] | dict[str, Any]:
+    ) -> tuple[str, str, str, str] | dict[str, Any]:
         tab_inputs = _extract_tab_inputs(kwargs)
         result = process_tag_selector(
             tags,
@@ -155,25 +158,27 @@ class TagSelectorNode:
 
 
 class TagSelectorCLIPTextEncode:
-    """Interactive pill-based tag selector that directly encodes active tags into CLIP conditioning."""
+    """Interactive pill-based tag selector that directly encodes active and negative tags into CLIP conditioning."""
 
     CATEGORY = "Tag Selector"
     DESCRIPTION = (
-        "Interactive pill-based tag selector that directly encodes active tags into "
-        "CLIP conditioning."
+        "Interactive pill-based tag selector that directly encodes active and negative (!) tags into "
+        "separate CLIP conditioning outputs."
     )
-    SEARCH_ALIASES = ["tags", "tag selector", "clip", "prompt", "encode", "danbooru"]
+    SEARCH_ALIASES = ["tags", "tag selector", "clip", "prompt", "encode", "danbooru", "negative"]
 
     @classmethod
     def INPUT_TYPES(cls):
         return _shared_input_types(with_clip=True)
 
-    RETURN_TYPES = ("CONDITIONING", "STRING", "STRING")
-    RETURN_NAMES = ("CONDITIONING", "active_tags", "inactive_tags")
+    RETURN_TYPES = ("CONDITIONING", "STRING", "STRING", "CONDITIONING", "STRING")
+    RETURN_NAMES = ("CONDITIONING", "active_tags", "inactive_tags", "negative_conditioning", "negative_tags")
     OUTPUT_TOOLTIPS = (
         "CLIP conditioning encoded from the active tags.",
-        "Active tags only (excluding ~disabled tags).",
-        "Disabled (~) tags without the ~ prefix (useful for negative prompts).",
+        "Active tags only (excluding ~disabled and !negative tags).",
+        "Disabled (~) tags without the ~ prefix.",
+        "CLIP conditioning encoded from the negative (!) tags.",
+        "Negative (!) tags without the ! prefix.",
     )
     FUNCTION = "encode"
 
@@ -187,7 +192,7 @@ class TagSelectorCLIPTextEncode:
         tab_output_mode: str = "all_tabs",
         auto_tab_inputs: bool = True,
         **kwargs: Any,
-    ) -> tuple[Any, str, str] | dict[str, Any]:
+    ) -> tuple[Any, str, str, Any, str] | dict[str, Any]:
         if clip is None:
             raise RuntimeError(
                 "ERROR: clip input is invalid: None\n\n"
@@ -196,7 +201,7 @@ class TagSelectorCLIPTextEncode:
             )
 
         tab_inputs = _extract_tab_inputs(kwargs)
-        active_tags, inactive_tags, _ = process_tag_selector(
+        active_tags, inactive_tags, _, negative_tags = process_tag_selector(
             tags,
             separator=separator,
             preserve_groups=preserve_groups,
@@ -204,8 +209,11 @@ class TagSelectorCLIPTextEncode:
             tab_output_mode=tab_output_mode,
             tab_inputs=tab_inputs or None,
         )
-        tokens = clip.tokenize(active_tags)
-        result = (clip.encode_from_tokens_scheduled(tokens), active_tags, inactive_tags)
+        pos_tokens = clip.tokenize(active_tags)
+        pos_cond = clip.encode_from_tokens_scheduled(pos_tokens)
+        neg_tokens = clip.tokenize(negative_tags)
+        neg_cond = clip.encode_from_tokens_scheduled(neg_tokens)
+        result = (pos_cond, active_tags, inactive_tags, neg_cond, negative_tags)
         if tab_inputs:
             return {"ui": {"tab_inputs": [tab_inputs]}, "result": result}
         return result
